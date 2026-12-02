@@ -1,0 +1,28 @@
+# Секреты — никогда не коммитить
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+
+# Данные времени выполнения
+*.db
+*.sqlite3
+eval/cache/
+*.log
+
+# Кеш моделей эмбеддингов, если скачивать в проект
+.cache/
+models/
+
+# Блокировки LibreOffice / MS Office
+.~lock.*
+~$*

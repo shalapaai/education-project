@@ -36,7 +36,7 @@
 |---|---|---|---|---|---|
 | D0-1 | Ключ DeepSeek | Зарегистрироваться на platform.deepseek.com, пополнить баланс на $2–5, создать API-ключ | Ключ лежит в `.env` | 👤 | Must |
 | D0-2 | Telegram-бот | @BotFather → `/newbot`, получить токен. Узнать свой Telegram ID для роли преподавателя (например, через @userinfobot) | Токен и ID лежат в `.env` | 👤 | Must |
-| D0-3 | Окружение | Python 3.12, `uv init`, `git init`, `.gitignore` (`.env`, `*.db`, кеш моделей), папки по разделу 4 | `uv run python -c "import aiogram, openai"` проходит | 🤖 | Must |
+| D0-3 | Окружение | Python ≥ 3.12, `.venv` + `pip install -e ".[dev]"` (`pyproject.toml`), `git init`, `.gitignore` (`.env`, `*.db`, кеш моделей), папки по разделу 4 | `python -c "import aiogram, openai"` в `.venv` проходит | 🤖 | Must |
 | D0-4 | Проверка API | Скрипт с запросом к DeepSeek через `openai` SDK (`base_url="https://api.deepseek.com"`, `response_format={"type": "json_object"}`) | Приходит валидный JSON | 🤖 | Must |
 | D0-5 | Инструкции агенту | `CLAUDE.md`: ссылка на этот роадмап; правило «`core/` не импортирует `bot/`»; комментарии на русском; коммит после каждой задачи | Файл есть | 🤝 | Should |
 
@@ -103,9 +103,9 @@
 
 | Слой | Выбор | Почему |
 |---|---|---|
-| Язык | Python 3.12 + `uv` | Есть все NLP-библиотеки, агенту удобно работать |
+| Язык | Python ≥ 3.12, `venv` + `pip` (`pyproject.toml`, совместим с `uv`) | Есть все NLP-библиотеки, агенту удобно работать |
 | Интерфейс | `aiogram` 3 | Асинхронный, есть инлайн-кнопки и отправка картинок |
-| LLM | DeepSeek через `openai` SDK, `base_url="https://api.deepseek.com"`, модель `deepseek-chat` | Дёшево, API совместим с OpenAI, есть JSON-режим. Актуальное имя модели и цены сверь с документацией DeepSeek |
+| LLM | DeepSeek через `openai` SDK, `base_url="https://api.deepseek.com"`, модель `deepseek-flash` (сильнее и дороже — `deepseek-v4-pro`) | Дёшево, API совместим с OpenAI, есть JSON-режим. Актуальное имя модели и цены сверь с документацией DeepSeek |
 | Эмбеддинги | `sentence-transformers` + `intfloat/multilingual-e5-small` локально на CPU (запасной вариант — `cointegrated/rubert-tiny2`) | **У DeepSeek нет API эмбеддингов**, а без них не будет семантического сопоставления из статьи |
 | Русский язык | `razdel`, `pymorphy3` | Лёгкие библиотеки, тяжёлые модели не нужны |
 | Схемы | `pydantic` v2 | Проверка ответа LLM |
