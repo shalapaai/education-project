@@ -16,7 +16,8 @@ dp = Dispatcher()
 
 @dp.message(CommandStart())
 async def on_start(message: Message) -> None:
-    role = "преподаватель" if message.from_user.id in get_settings().teacher_ids else "студент"
+    user = message.from_user
+    role = "преподаватель" if get_settings().is_teacher(user.id, user.username) else "студент"
     await message.answer(
         "Привет! Я помогаю проверить понимание темы: задаю вопрос, а ты отвечаешь "
         "своими словами.\n"

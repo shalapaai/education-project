@@ -18,12 +18,26 @@ class Settings(BaseSettings):
     deepseek_model: str = "deepseek-flash"  # альтернатива: deepseek-v4-pro
 
     bot_token: SecretStr | None = None
-    # В .env: TEACHER_IDS=123,456 — строкой, а не JSON-списком, так проще заполнять
+    # В .env: TEACHER_IDS=123456,@username — числовые ID и/или ники через запятую
     teacher_ids_raw: str = Field(default="", validation_alias="TEACHER_IDS")
 
     @property
+    def _teacher_items(self) -> list[str]:
+        return [x for x in self.teacher_ids_raw.replace(" ", "").split(",") if x]
+
+    @property
     def teacher_ids(self) -> set[int]:
-        return {int(x) for x in self.teacher_ids_raw.replace(" ", "").split(",") if x}
+        return {int(x) for x in self._teacher_items if x.isdigit()}
+
+    @property
+    def teacher_usernames(self) -> set[str]:
+        return {x.lstrip("@").lower() for x in self._teacher_items if not x.isdigit()}
+
+    def is_teacher(self, user_id: int, username: str | None) -> bool:
+        """Ник может смениться, числовой ID надёжнее — но для прототипа годится и ник."""
+        return user_id in self.teacher_ids or (
+            username is not None and username.lower() in self.teacher_usernames
+        )
 
 
 @lru_cache
