@@ -1,0 +1,28 @@
+id: hash_table
+topic: Структуры данных
+question: >
+  Почему поиск в хеш-таблице в среднем выполняется за O(1),
+  а в худшем случае — за O(n)?
+bloom_target: понимание          # запоминание | понимание | применение | анализ | оценка | создание
+material: |
+  Хеш-таблица хранит пары «ключ — значение» в массиве ячеек ...
+reference_answer: |
+  Хеш-функция за константное время вычисляет по ключу индекс ячейки ...
+concepts:
+  - {id: hash_fn,     name: хеш-функция,           description: вычисляет индекс ячейки по ключу}
+  - {id: bucket,      name: ячейка (бакет),        description: "элемент массива, куда попадает ключ"}
+  - {id: collision,   name: коллизия,              description: разные ключи попадают в одну ячейку}
+  - {id: resolution,  name: разрешение коллизий,   description: цепочки или открытая адресация}
+  - {id: worst_case,  name: худший случай,         description: "все ключи в одной ячейке, поиск O(n)"}
+  - {id: load_factor, name: коэффициент заполнения}
+  - {id: rehash,      name: расширение таблицы (рехеширование)}
+relations:
+  - [hash_fn, вычисляет, bucket]
+  - [collision, приводит к, worst_case]
+  - [load_factor, влияет на частоту, collision]
+  - [rehash, снижает, load_factor]
+misconceptions:
+  - {id: always_o1,     text: "Хеш-таблица всегда работает за O(1)",                severity: 0.6}
+  - {id: sorted,        text: "Элементы в хеш-таблице хранятся упорядоченно",        severity: 0.4}
+  - {id: no_collisions, text: "Хорошая хеш-функция полностью исключает коллизии",    severity: 0.5}
+weights: {alpha: 0.30, beta: 0.25, gamma: 0.15, delta: 0.15, epsilon: 0.15, zeta: 0.20}  # необязательно

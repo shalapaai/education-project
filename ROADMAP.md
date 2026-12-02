@@ -169,10 +169,10 @@ reference_answer: |
   Хеш-функция за константное время вычисляет по ключу индекс ячейки ...
 concepts:
   - {id: hash_fn,     name: хеш-функция,           description: вычисляет индекс ячейки по ключу}
-  - {id: bucket,      name: ячейка (бакет),        description: элемент массива, куда попадает ключ}
+  - {id: bucket,      name: ячейка (бакет),        description: "элемент массива, куда попадает ключ"}
   - {id: collision,   name: коллизия,              description: разные ключи попадают в одну ячейку}
   - {id: resolution,  name: разрешение коллизий,   description: цепочки или открытая адресация}
-  - {id: worst_case,  name: худший случай,         description: все ключи в одной ячейке, поиск O(n)}
+  - {id: worst_case,  name: худший случай,         description: "все ключи в одной ячейке, поиск O(n)"}
   - {id: load_factor, name: коэффициент заполнения}
   - {id: rehash,      name: расширение таблицы (рехеширование)}
 relations:
