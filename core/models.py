@@ -201,6 +201,15 @@ class LLMAssessment(_Strict):
 Verdict = Literal["полный", "частичный", "ошибочный"]
 
 
+class ConceptMatch(BaseModel):
+    """Семантическое сопоставление понятия с ответом по эмбеддингам (D2-2)."""
+
+    concept_id: str
+    similarity: float  # max косинусная близость понятия с фрагментами ответа
+    evidence: str  # фрагмент ответа, на котором достигнут максимум
+    covered: bool  # similarity ≥ порога
+
+
 class Evaluation(BaseModel):
     """Итог оценки одного ответа — то, что видят студент, преподаватель и хранилище."""
 
@@ -208,6 +217,7 @@ class Evaluation(BaseModel):
     answer: str
     llm: LLMAssessment
     c_emb: float | None = Field(default=None, ge=0, le=1)  # покрытие по эмбеддингам (D2-2)
+    concept_matches: list[ConceptMatch] = []  # по каждому понятию: близость и фрагмент
     criteria: Criteria  # итоговые критерии (C может быть гибридным)
     penalty_m: Unit  # M — сумма severity найденных заблуждений, не больше 1
     score: float = Field(ge=0, le=100)  # S в шкале 0–100

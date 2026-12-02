@@ -121,7 +121,8 @@ def setup(monkeypatch):
     fake_llm = FakeClient(json.dumps(LLM_JSON))
     original = core.pipeline.evaluate
     monkeypatch.setattr(
-        "bot.student.evaluate", lambda q, a: original(q, a, client=fake_llm)
+        "bot.student.evaluate",
+        lambda q, a: original(q, a, client=fake_llm, use_embeddings=False),
     )
     session = FakeSession()
     bot = Bot("42:TEST", session=session, default=DefaultBotProperties(parse_mode=ParseMode.HTML))

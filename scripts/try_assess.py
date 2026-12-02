@@ -32,6 +32,8 @@ async def one(n: int, sample: dict, questions: dict) -> str:
         f"   ожидание: {sample['expect']}\n"
         f"   ИТОГ: S={e.score}  оценка {e.grade5}  «{e.verdict}»  M={e.penalty_m:.2f}"
         f"{'  ⚑ проверка: ' + '; '.join(e.review_reasons) if e.needs_review else ''}\n"
+        f"   эмбеддинги: C_emb={e.c_emb}  раскрыто по близости: "
+        f"{[m.concept_id for m in e.concept_matches if m.covered]}\n"
         f"   C={c.C:.2f} R={c.R:.2f} L={c.L:.2f} D={c.D:.2f} A={c.A:.2f}  "
         f"блум={a.bloom_level}  уверенность={a.confidence:.2f}\n"
         f"   понятия: covered={covered} partial={partial} wrong={wrong}\n"

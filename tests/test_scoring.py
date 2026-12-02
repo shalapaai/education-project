@@ -132,5 +132,7 @@ def test_pipeline_end_to_end() -> None:
         "criteria": {"C": 0.8, "R": 1, "L": 0.9, "D": 0.75, "A": 0},
         "bloom_level": "понимание", "feedback_student": "Молодец.", "confidence": 0.85,
     }
-    e = asyncio.run(evaluate(QUESTION, "Хеш-функция считает индекс.", FakeClient(json.dumps(raw))))
+    e = asyncio.run(evaluate(
+        QUESTION, "Хеш-функция считает индекс.", FakeClient(json.dumps(raw)), use_embeddings=False
+    ))
     assert (e.score, e.grade5, e.verdict) == (86.8, 5, "полный")

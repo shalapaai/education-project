@@ -15,9 +15,11 @@
 
 ```bash
 source .venv/bin/activate          # окружение (Python ≥ 3.12)
-pip install -e ".[dev]"            # зависимости
+pip install torch --index-url https://download.pytorch.org/whl/cpu   # сначала torch CPU
+pip install -e ".[dev,embeddings]" # зависимости
 python scripts/check_deepseek.py   # проверка ключа, баланса и JSON-режима DeepSeek
 python scripts/try_assess.py       # прогон оценщика на data/samples/answers.yaml (тратит токены)
+python scripts/tune_threshold.py   # подбор порога близости эмбеддингов (LLM кешируется)
 python -m bot.main                 # запуск бота
 pytest                             # тесты
 ruff check .                       # линтер
@@ -40,8 +42,11 @@ ruff check .                       # линтер
 - Комментарии, docstring и тексты интерфейса — на русском.
 - Одна задача роадмапа — одна ветка работы. Коммит после задачи, сообщение начинается
   с ID: `D1-3: LLM-оценщик с JSON-режимом`.
-- Тяжёлые зависимости (torch, sentence-transformers) — только в задачах дня 2. torch ставить
-  CPU-версией: `--index-url https://download.pytorch.org/whl/cpu`.
+- torch ставить только CPU-версией (`--index-url https://download.pytorch.org/whl/cpu`) и
+  ДО `pip install -e ".[embeddings]"`, иначе подтянется CUDA-сборка на гигабайты.
+- Эмбеддинги необязательны: `core/pipeline.py` импортирует их лениво, без torch бот работает
+  только на LLM. Модель (`EMBEDDING_MODEL`, по умолчанию rubert-tiny2) грузится из локального
+  кеша; если зависает скачивание — `HF_HUB_DISABLE_XET=1`.
 - Агент **не размечает** датасет и не выставляет экспертные оценки — иначе валидация
   сравнивает LLM с LLM. Эталоны и рубрики пишет/проверяет человек.
 - Каждый вызов LLM стоит денег: в скриптах оценки датасета кешировать ответы на диск

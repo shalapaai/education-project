@@ -35,6 +35,12 @@ async def main() -> None:
         BotCommand(command="start", description="Начать"),
         BotCommand(command="questions", description="Список вопросов"),
     ])
+    try:  # прогрев: иначе первый ответ ждал бы загрузку модели эмбеддингов
+        from core.embeddings import get_model
+
+        await asyncio.to_thread(get_model)
+    except Exception:  # noqa: BLE001 — без эмбеддингов бот всё равно работает
+        log.warning("Модель эмбеддингов не загрузилась — оценка будет только через LLM")
     await build_dispatcher(questions).start_polling(bot)
 
 

@@ -17,6 +17,11 @@ class Settings(BaseSettings):
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = "deepseek-flash"  # альтернатива: deepseek-v4-pro
 
+    # Эмбеддинги считаются локально: у DeepSeek нет API эмбеддингов
+    # rubert-tiny2 (118 МБ, быстрая на CPU); точнее, но тяжелее — intfloat/multilingual-e5-small
+    embedding_model: str = "cointegrated/rubert-tiny2"
+    embedding_threshold: float | None = None  # None — порог по умолчанию из core.embeddings
+
     bot_token: SecretStr | None = None
     # В .env: TEACHER_IDS=123456,@username — числовые ID и/или ники через запятую
     teacher_ids_raw: str = Field(default="", validation_alias="TEACHER_IDS")

@@ -10,7 +10,8 @@
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
+pip install torch --index-url https://download.pytorch.org/whl/cpu   # CPU-версия
+pip install -e ".[dev,embeddings]"
 cp .env.example .env               # заполнить DEEPSEEK_API_KEY, BOT_TOKEN, TEACHER_IDS
 python scripts/check_deepseek.py   # проверить доступ к API
 python -m bot.main                 # запустить бота

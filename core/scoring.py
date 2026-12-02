@@ -6,6 +6,7 @@
 """
 from core.models import (
     NEW_MISCONCEPTION,
+    ConceptMatch,
     Criteria,
     Evaluation,
     LLMAssessment,
@@ -61,7 +62,11 @@ def verdict(score: float) -> Verdict:
 
 
 def build_evaluation(
-    question: Question, answer: str, llm: LLMAssessment, c_emb: float | None = None
+    question: Question,
+    answer: str,
+    llm: LLMAssessment,
+    c_emb: float | None = None,
+    concept_matches: list[ConceptMatch] | None = None,
 ) -> Evaluation:
     """Досчитывает по ответу модели балл, вердикт, оценку и флаг ручной проверки."""
     criteria = llm.criteria  # в D2-4 полнота C станет гибридом с c_emb
@@ -87,6 +92,7 @@ def build_evaluation(
         answer=answer,
         llm=llm,
         c_emb=c_emb,
+        concept_matches=concept_matches or [],
         criteria=criteria,
         penalty_m=m,
         score=score,

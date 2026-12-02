@@ -18,10 +18,16 @@ dependencies = [
     "razdel>=0.5",
     "pymorphy3>=2.0",
 ]
-# Дальше добавляются: sentence-transformers и torch CPU (D2-2), networkx и matplotlib (D2-5),
-# scikit-learn и scipy (D4-*).
+# Дальше добавляются: networkx и matplotlib (D2-5), scikit-learn и scipy (D4-*).
 
 [project.optional-dependencies]
+# Эмбеддинги (D2-2). torch сюда НЕ входит: сначала поставить CPU-версию вручную
+# (pip install torch --index-url https://download.pytorch.org/whl/cpu), иначе pip
+# скачает CUDA-сборку на несколько гигабайт. Без этой группы бот работает только на LLM.
+embeddings = [
+    "sentence-transformers>=3.0",
+    "numpy>=1.26",
+]
 dev = [
     "pytest>=8",
     "ruff>=0.6",
