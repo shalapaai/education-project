@@ -25,6 +25,12 @@ async def on_start(message: Message) -> None:
     )
 
 
+@dp.message()
+async def on_other(message: Message) -> None:
+    """Всё, что не поймали обработчики выше, — чтобы бот не молчал."""
+    await message.answer("Пока я понимаю только команду /start — вопросы появятся совсем скоро.")
+
+
 async def main() -> None:
     settings = get_settings()
     if settings.bot_token is None:
