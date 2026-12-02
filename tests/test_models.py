@@ -156,3 +156,16 @@ def test_evaluation_roundtrip(question: Question, llm_json: dict) -> None:
         needs_review=True, review_reasons=["грубое заблуждение"],
     )
     assert Evaluation.model_validate_json(e.model_dump_json()) == e
+
+
+# ----------------------------------------------------------------- реальные вопросы
+
+
+def test_data_questions_valid() -> None:
+    """Все вопросы в data/questions загружаются; ловит поломки при ручной правке YAML."""
+    questions = load_questions()
+    assert {"hash_table", "sorting", "stack_queue"} <= set(questions)
+    for q in questions.values():
+        assert 5 <= len(q.concepts) <= 7, q.id
+        assert 3 <= len(q.relations) <= 4, q.id
+        assert 2 <= len(q.misconceptions) <= 3, q.id
