@@ -17,6 +17,7 @@
 source .venv/bin/activate          # окружение (Python ≥ 3.12)
 pip install -e ".[dev]"            # зависимости
 python scripts/check_deepseek.py   # проверка ключа, баланса и JSON-режима DeepSeek
+python scripts/try_assess.py       # прогон оценщика на data/samples/answers.yaml (тратит токены)
 python -m bot.main                 # запуск бота
 pytest                             # тесты
 ruff check .                       # линтер
