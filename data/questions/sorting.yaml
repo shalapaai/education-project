@@ -1,4 +1,5 @@
 id: sorting
+title: Quicksort против mergesort
 topic: Алгоритмы сортировки
 question: >
   Сравните быструю сортировку (quicksort) и сортировку слиянием (mergesort):

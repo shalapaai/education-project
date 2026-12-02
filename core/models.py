@@ -78,6 +78,7 @@ class Weights(_Strict):
 
 class Question(_Strict):
     id: Slug
+    title: str = Field(min_length=1, max_length=40)  # короткое название для кнопки в боте
     topic: str = Field(min_length=1)
     question: str = Field(min_length=1)
     bloom_target: BloomLevel

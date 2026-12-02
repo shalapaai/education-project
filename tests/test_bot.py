@@ -1,0 +1,156 @@
+"""D1-5: бот студента — вёрстка карточки и сценарий целиком через поддельный Telegram."""
+import asyncio
+import json
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+from aiogram import Bot
+from aiogram.client.default import DefaultBotProperties
+from aiogram.client.session.base import BaseSession
+from aiogram.enums import ParseMode
+from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendMessage
+from aiogram.types import CallbackQuery, Chat, Message, Update, User
+from conftest import FakeClient
+
+import core.pipeline
+from bot.main import build_dispatcher
+from bot.render import bar, render_evaluation
+from core.models import LLMAssessment
+from core.questions import load_question
+from core.scoring import build_evaluation
+
+QUESTION = load_question(Path(__file__).parent / "fixtures" / "questions" / "hash_table.yaml")
+
+LLM_JSON = {
+    "concepts": [
+        {"id": "hash_fn", "status": "covered"},
+        {"id": "collision", "status": "partial"},
+        {"id": "worst_case", "status": "wrong"},
+    ],
+    "criteria": {"C": 0.4, "R": 0.3, "L": 0.5, "D": 0.2, "A": 0},
+    "misconceptions": [{"id": "always_o1", "quote": "всегда <O(1)>", "explanation": "нет & да"}],
+    "bloom_level": "понимание",
+    "feedback_student": "Подумай о коллизиях.",
+    "hint_question": "Что если все ключи в одной ячейке?",
+    "note_teacher": "Типичная ошибка.",
+    "confidence": 0.8,
+}
+
+
+def evaluation():
+    return build_evaluation(QUESTION, "ответ", LLMAssessment.model_validate(LLM_JSON))
+
+
+# ----------------------------------------------------------------- вёрстка
+
+
+def test_bar() -> None:
+    assert bar(0) == "▱▱▱▱▱" and bar(1) == "▰▰▰▰▰" and bar(0.62) == "▰▰▰▱▱"
+
+
+def test_card_for_student() -> None:
+    text = render_evaluation(QUESTION, evaluation())
+    assert "Оценка 2 из 5" in text and "ошибочный" in text
+    assert "Применение  " in text and "не требуется" in text  # вопрос на понимание
+    assert "✅ <b>Раскрыто:</b> хеш-функция" in text
+    assert "🟡 <b>Частично:</b> коллизия" in text
+    assert "⛔ <b>Изложено неверно:</b> худший случай" in text
+    assert "❌ <b>Не раскрыто:</b>" in text and "рехеширование" in text
+    assert "всегда &lt;O(1)&gt;" in text and "нет &amp; да" in text  # HTML экранирован
+    assert "Для преподавателя" not in text
+
+
+def test_card_for_teacher() -> None:
+    text = render_evaluation(QUESTION, evaluation(), teacher=True)
+    assert "Для преподавателя" in text and "Типичная ошибка." in text
+    assert "⚑ Нужна проверка: грубое заблуждение" in text
+
+
+def test_card_fits_telegram_limit() -> None:
+    assert len(render_evaluation(QUESTION, evaluation(), teacher=True)) < 4096
+
+
+# ----------------------------------------------------------------- сценарий
+
+
+class FakeSession(BaseSession):
+    """Вместо Telegram API: запоминает вызовы и отдаёт правдоподобные ответы."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.requests: list = []
+
+    async def make_request(self, bot, method, timeout=None):
+        self.requests.append(method)
+        if isinstance(method, (SendMessage, EditMessageText)):
+            chat_id = method.chat_id or 1
+            return Message(
+                message_id=len(self.requests), date=datetime.now(),
+                chat=Chat(id=chat_id, type="private"), text=method.text,
+            ).as_(bot)
+        return True
+
+    async def stream_content(self, *args, **kwargs):  # pragma: no cover
+        yield b""
+
+    async def close(self) -> None:
+        pass
+
+    def texts(self) -> list[str]:
+        return [r.text for r in self.requests if isinstance(r, (SendMessage, EditMessageText))]
+
+
+USER = User(id=42, is_bot=False, first_name="Студент", username="student")
+CHAT = Chat(id=42, type="private")
+
+
+def msg_update(n: int, text: str) -> Update:
+    return Update(update_id=n, message=Message(
+        message_id=n, date=datetime.now(), chat=CHAT, from_user=USER, text=text))
+
+
+def cb_update(n: int, data: str) -> Update:
+    msg = Message(message_id=900, date=datetime.now(), chat=CHAT, text="…")
+    return Update(update_id=n, callback_query=CallbackQuery(
+        id=str(n), from_user=USER, chat_instance="x", data=data, message=msg))
+
+
+@pytest.fixture
+def setup(monkeypatch):
+    fake_llm = FakeClient(json.dumps(LLM_JSON))
+    original = core.pipeline.evaluate
+    monkeypatch.setattr(
+        "bot.student.evaluate", lambda q, a: original(q, a, client=fake_llm)
+    )
+    session = FakeSession()
+    bot = Bot("42:TEST", session=session, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    dp = build_dispatcher({QUESTION.id: QUESTION})
+    return bot, dp, session, fake_llm
+
+
+def test_full_student_flow(setup) -> None:
+    bot, dp, session, fake_llm = setup
+
+    async def scenario():
+        await dp.feed_update(bot, msg_update(1, "/start"))
+        await dp.feed_update(bot, msg_update(2, "Хеш-таблица всегда работает за O(1)."))  # до выбора
+        await dp.feed_update(bot, cb_update(3, f"q:{QUESTION.id}"))
+        await dp.feed_update(bot, msg_update(4, "ок"))  # слишком коротко — без запроса к LLM
+        await dp.feed_update(bot, msg_update(5, "Хеш-таблица всегда работает за O(1)."))
+
+    asyncio.run(scenario())
+    texts = session.texts()
+    assert "Выбери вопрос" in texts[0]
+    start_kb = next(r for r in session.requests if isinstance(r, SendMessage)).reply_markup
+    assert start_kb.inline_keyboard[0][0].callback_data == "q:hash_table"
+    assert "Сначала выбери вопрос" in texts[1]  # ответ без выбранного вопроса не оценивается
+    assert "Почему поиск в хеш-таблице" in texts[2]
+    assert any("слишком короткий" in t for t in texts)
+    assert len(fake_llm.calls) == 1  # короткий ответ не стоил запроса
+    card = texts[-1]
+    assert "Оценка 2 из 5" in card and "Подумай о коллизиях." in card
+    assert "Для преподавателя" not in card  # пользователь не преподаватель
+    last_edit = [r for r in session.requests if isinstance(r, EditMessageText)][-1]
+    assert last_edit.reply_markup.inline_keyboard[0][0].callback_data == "q:hash_table"
+    assert any(isinstance(r, AnswerCallbackQuery) for r in session.requests)
