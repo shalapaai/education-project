@@ -15,9 +15,11 @@ dependencies = [
     "pydantic>=2.9",
     "pydantic-settings>=2.5",
     "pyyaml>=6.0",
+    "razdel>=0.5",
+    "pymorphy3>=2.0",
 ]
-# Зависимости дня 2 и дальше (sentence-transformers, torch CPU, razdel, pymorphy3,
-# networkx, matplotlib, scikit-learn, scipy) добавляются в задачах D2-* и D4-*.
+# Дальше добавляются: sentence-transformers и torch CPU (D2-2), networkx и matplotlib (D2-5),
+# scikit-learn и scipy (D4-*).
 
 [project.optional-dependencies]
 dev = [
