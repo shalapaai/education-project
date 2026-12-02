@@ -11,7 +11,7 @@ import time
 import yaml
 
 from core.config import ROOT
-from core.llm import assess
+from core.pipeline import evaluate
 from core.questions import load_questions
 
 SAMPLES = ROOT / "data" / "samples" / "answers.yaml"
@@ -20,7 +20,8 @@ SAMPLES = ROOT / "data" / "samples" / "answers.yaml"
 async def one(n: int, sample: dict, questions: dict) -> str:
     q = questions[sample["question_id"]]
     t0 = time.perf_counter()
-    a = await assess(q, sample["text"])
+    e = await evaluate(q, sample["text"])
+    a = e.llm
     dt = time.perf_counter() - t0
     c = a.criteria
     covered = [x.id for x in a.concepts if x.status == "covered"]
@@ -29,6 +30,8 @@ async def one(n: int, sample: dict, questions: dict) -> str:
     return (
         f"#{n} {q.id} — {sample['kind']}  ({dt:.1f} с)\n"
         f"   ожидание: {sample['expect']}\n"
+        f"   ИТОГ: S={e.score}  оценка {e.grade5}  «{e.verdict}»  M={e.penalty_m:.2f}"
+        f"{'  ⚑ проверка: ' + '; '.join(e.review_reasons) if e.needs_review else ''}\n"
         f"   C={c.C:.2f} R={c.R:.2f} L={c.L:.2f} D={c.D:.2f} A={c.A:.2f}  "
         f"блум={a.bloom_level}  уверенность={a.confidence:.2f}\n"
         f"   понятия: covered={covered} partial={partial} wrong={wrong}\n"

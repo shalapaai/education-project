@@ -2,9 +2,9 @@
 import asyncio
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
+from conftest import FakeClient
 
 from core.llm import (
     ANSWER_CLOSE,
@@ -30,20 +30,6 @@ VALID = {
     "note_teacher": "Нет худшего случая.",
     "confidence": 0.7,
 }
-
-
-class FakeClient:
-    """Отдаёт заранее заданные ответы по очереди и запоминает запросы."""
-
-    def __init__(self, *contents: str) -> None:
-        self.contents = list(contents)
-        self.calls: list[dict] = []
-        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
-
-    async def _create(self, **kwargs):
-        self.calls.append(kwargs)
-        msg = SimpleNamespace(content=self.contents.pop(0))
-        return SimpleNamespace(choices=[SimpleNamespace(message=msg)], usage=None)
 
 
 def run(coro):
