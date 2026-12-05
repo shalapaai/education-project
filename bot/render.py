@@ -102,7 +102,9 @@ def render_evaluation(
         lines += ["", "📖 <b>Перечитай в лекции:</b>"]
         for hint in e.reread:
             about = ", ".join(escape(q.concept(cid).name) for cid in hint.concept_ids)
-            lines.append(f"<i>про {about}:</i>\n<blockquote>{escape(_shorten(hint.text))}</blockquote>")
+            source = f" (из «{escape(hint.source)}»)" if hint.source else ""
+            lines.append(f"<i>про {about}{source}:</i>\n"
+                         f"<blockquote>{escape(_shorten(hint.text))}</blockquote>")
     if e.llm.hint_question:
         lines.append(f"❓ <i>{escape(e.llm.hint_question)}</i>")
 

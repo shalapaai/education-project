@@ -1,5 +1,6 @@
 """D3-2: роли — у преподавателя своё меню и команды, студенту оно недоступно."""
 import asyncio
+import io
 import json
 from datetime import datetime
 
@@ -14,7 +15,7 @@ from aiogram.methods import (
     SendPhoto,
     SetMyCommands,
 )
-from aiogram.types import CallbackQuery, Chat, Message, Update, User
+from aiogram.types import CallbackQuery, Chat, Document, Message, Update, User
 from conftest import FakeClient
 from test_bot import LLM_JSON, QUESTION, FakeSession, detach_routers
 from test_storage import evaluation
@@ -54,7 +55,7 @@ def env(monkeypatch):
     fake_llm = FakeClient(*[json.dumps(LLM_JSON)] * 5)
     original = core.pipeline.evaluate
     monkeypatch.setattr(bot.student, "evaluate",
-                        lambda q, a: original(q, a, client=fake_llm, use_embeddings=False))
+                        lambda q, a, **kw: original(q, a, client=fake_llm, use_embeddings=False, **kw))
     session = FakeSession()
     tg = Bot("42:TEST", session=session, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     db = Storage(":memory:", b"test")
@@ -84,7 +85,7 @@ def test_teacher_and_student_get_different_menus(env) -> None:
     menu = sent(teacher)[-1]
     assert "Меню преподавателя" in menu.text and "числовой ID" not in menu.text
     buttons = [b.callback_data for row in menu.reply_markup.inline_keyboard for b in row]
-    assert buttons == ["t:review", "t:stats", "t:questions", "t:export", "menu"]
+    assert buttons == ["t:review", "t:stats", "t:questions", "t:lectures", "t:export", "menu"]
 
     student = run(msg(2, STUDENT, "/start"))
     assert not any(isinstance(r, SetMyCommands) for r in student)
@@ -264,3 +265,56 @@ def test_export_journal_uses_teacher_grade(env) -> None:
     row = dict(zip(attempts[0], attempts[1], strict=True))
     assert row["оценка системы"] == "2" and row["проверка"] == "изменена"
     assert row["итоговая оценка"] == "4" and "," in row["балл системы"]
+
+
+# ----------------------------------------------------------------- лекции (D3-7, D3-8)
+
+
+def doc_msg(n: int, user: User, name: str, size: int) -> Update:
+    return Update(update_id=n, message=Message(
+        message_id=n, date=datetime.now(), chat=Chat(id=user.id, type="private"),
+        from_user=user, document=Document(file_id="f", file_unique_id="u", file_name=name,
+                                          file_size=size)))
+
+
+def test_upload_lecture_then_student_sees_quote(env, monkeypatch) -> None:
+    from test_lectures import LECTURE
+
+    run, db = env
+    data = LECTURE.encode()
+    monkeypatch.setattr(Bot, "download", lambda self, doc: _async(io.BytesIO(data)))
+    monkeypatch.setattr(bot.teacher, "warm_up", lambda chunks: None)
+
+    reqs = run(doc_msg(1, TEACHER, "lec5.txt", len(data)))
+    ask = [r for r in reqs if isinstance(r, EditMessageText)][-1]
+    assert "К какой теме" in ask.text and "Хеш-функция отображает" in ask.text
+    assert ask.reply_markup.inline_keyboard[0][0].text == QUESTION.topic
+
+    done = sent(run(cb(2, TEACHER, "lt:0")))[-1].text
+    assert "сохранена для темы" in done and QUESTION.title in done
+    [info] = db.lectures()
+    assert info.filename == "lec5.txt" and info.topic == QUESTION.topic and info.chunks >= 4
+    assert "lec5.txt" in sent(run(msg(3, TEACHER, "/lectures")))[-1].text
+
+    card = cards(student_answers(run, 10))[-1]  # в LLM_JSON есть пробелы → «перечитай»
+    assert "Перечитай в лекции" in card and "(из «lec5.txt»)" in card
+
+    assert "Лекция удалена" in run(cb(20, TEACHER, f"ld:{info.lecture_id}"))[0].text
+    assert db.lectures() == []
+
+
+def test_bad_lecture_and_student_document(env, monkeypatch) -> None:
+    run, db = env
+    monkeypatch.setattr(Bot, "download", lambda self, doc: _async(io.BytesIO(b"x" * 300)))
+    reqs = run(doc_msg(1, TEACHER, "slides.pptx", 300))
+    assert "не загружена" in [r for r in reqs if isinstance(r, EditMessageText)][-1].text
+    assert "больше 10 МБ" in sent(run(doc_msg(2, TEACHER, "big.pdf", 50 * 1024 * 1024)))[-1].text
+    student = sent(run(doc_msg(3, STUDENT, "lec.txt", 300)))
+    assert all("К какой теме" not in r.text for r in student)  # студент лекции не грузит
+    assert db.lectures() == []
+    stale = run(cb(4, TEACHER, "lt:0"))[-1]  # кнопка темы без файла в памяти
+    assert "ещё раз" in stale.text
+
+
+async def _async(value):
+    return value

@@ -1,7 +1,8 @@
 """Единая точка входа ядра: evaluate(question, answer) -> Evaluation.
 
 Бот и будущий веб вызывают только её. Этапы:
-1. Контекст из лекции для модели (RAG: короткая лекция целиком, длинная — фрагментами).
+1. Контекст из лекции для модели (RAG: короткий материал вопроса целиком, из загруженных
+   лекций темы — ближайшие фрагменты).
 2. LLM-оценка по рубрике (DeepSeek) и, параллельно, семантическое покрытие понятий
    по эмбеддингам (локально, в отдельном потоке — не блокирует бота).
 3. Интегральная оценка S, вердикт, флаг ручной проверки.
@@ -9,11 +10,12 @@
 """
 import asyncio
 import logging
+from collections.abc import Sequence
 
 from openai import AsyncOpenAI
 
 from core.llm import assess
-from core.models import ConceptMatch, Evaluation, Question
+from core.models import ConceptMatch, Evaluation, LectureSource, Question
 from core.retrieval import reread_hints, select_context
 from core.scoring import build_evaluation
 
@@ -37,9 +39,13 @@ async def evaluate(
     answer: str,
     client: AsyncOpenAI | None = None,
     use_embeddings: bool = True,
+    lectures: Sequence[LectureSource] = (),
 ) -> Evaluation:
-    """AnswerError — ответ нельзя оценивать; LLMError — модель не справилась."""
-    material = await asyncio.to_thread(select_context, question, answer, use_embeddings)
+    """AnswerError — ответ нельзя оценивать; LLMError — модель не справилась.
+
+    lectures — загруженные лекции темы вопроса (D3-8); интерфейс берёт их из хранилища."""
+    material = await asyncio.to_thread(
+        select_context, question, answer, use_embeddings, lectures)
     llm_call = assess(question, answer, client=client, material=material)
     if use_embeddings:
         llm, (c_emb, matches) = await asyncio.gather(llm_call, _coverage(question, answer))
@@ -47,7 +53,8 @@ async def evaluate(
         llm, c_emb, matches = await llm_call, None, []
     evaluation = build_evaluation(question, answer, llm, c_emb=c_emb, concept_matches=matches)
     try:
-        evaluation.reread = await asyncio.to_thread(reread_hints, question, llm, use_embeddings)
+        evaluation.reread = await asyncio.to_thread(
+            reread_hints, question, llm, use_embeddings, lectures)
     except Exception:
         log.exception("Не удалось подобрать фрагменты лекции")  # подсказка — не главное
     return evaluation

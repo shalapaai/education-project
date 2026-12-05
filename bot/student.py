@@ -161,7 +161,7 @@ async def on_answer(
     status = await message.answer("⏳ Анализирую ответ… обычно это 5–15 секунд.")
     try:
         async with ChatActionSender.typing(bot=bot, chat_id=message.chat.id):
-            e = await evaluate(q, message.text)
+            e = await evaluate(q, message.text, lectures=db.lecture_sources(q.topic))
     except AnswerError:
         await state.set_state(Answering.waiting)
         await status.edit_text("Ответ слишком короткий — напиши хотя бы пару предложений.")

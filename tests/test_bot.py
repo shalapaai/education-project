@@ -145,7 +145,7 @@ def setup(monkeypatch):
     original = core.pipeline.evaluate
     monkeypatch.setattr(
         "bot.student.evaluate",
-        lambda q, a: original(q, a, client=fake_llm, use_embeddings=False),
+        lambda q, a, **kw: original(q, a, client=fake_llm, use_embeddings=False, **kw),
     )
     # роутер — модульный синглтон, aiogram даёт подключить его только к одному диспетчеру
     detach_routers(monkeypatch)
@@ -221,7 +221,7 @@ def cycle_setup(monkeypatch, *answers: str, db: Storage | None = None):
     fake_llm = FakeClient(*answers)
     original = core.pipeline.evaluate
     monkeypatch.setattr("bot.student.evaluate",
-                        lambda q, a: original(q, a, client=fake_llm, use_embeddings=False))
+                        lambda q, a, **kw: original(q, a, client=fake_llm, use_embeddings=False, **kw))
     detach_routers(monkeypatch)
     session = FakeSession()
     bot = Bot("42:TEST", session=session, default=DefaultBotProperties(parse_mode=ParseMode.HTML))

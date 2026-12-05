@@ -220,6 +220,14 @@ class LectureHint(BaseModel):
 
     concept_ids: list[str]
     text: str
+    source: str = ""  # имя загруженной лекции (D3-8); пусто — фрагмент из YAML вопроса
+
+
+class LectureSource(BaseModel):
+    """Загруженная преподавателем лекция, уже нарезанная на фрагменты (D3-7, D3-8)."""
+
+    title: str  # имя файла — его видит студент в подсказке «перечитай»
+    chunks: list[str]
 
 
 class Evaluation(BaseModel):

@@ -8,6 +8,7 @@ from core.models import LLMAssessment
 from core.questions import load_question
 from core.scoring import build_evaluation
 from storage import Storage, load_secret
+from storage.db import SCHEMA_VERSION
 
 QUESTION = load_question(Path(__file__).parent / "fixtures" / "questions" / "hash_table.yaml")
 
@@ -139,4 +140,4 @@ def test_migrates_v1_database(tmp_path) -> None:
     db = Storage(path, b"s")
     columns = {r["name"] for r in db.conn.execute("PRAGMA table_info(teacher_reviews)")}
     assert "new_grade5" in columns
-    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION

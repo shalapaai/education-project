@@ -19,11 +19,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from core.models import Evaluation
+from core.models import Evaluation, LectureSource
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 2  # 2: teacher_reviews.new_grade5 (D3-3)
+SCHEMA_VERSION = 3  # 2: teacher_reviews.new_grade5 (D3-3); 3: лекции (D3-7)
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
     user_key   TEXT PRIMARY KEY,               -- HMAC от Telegram ID
@@ -64,6 +64,22 @@ CREATE TABLE IF NOT EXISTS teacher_reviews (
     notify_chat_id INTEGER,                           -- только пока проверка не завершена
     created_at     TEXT NOT NULL,
     resolved_at    TEXT
+);
+
+CREATE TABLE IF NOT EXISTS lectures (
+    id          INTEGER PRIMARY KEY,
+    topic       TEXT NOT NULL,                 -- Question.topic: лекция идёт в RAG этой темы
+    filename    TEXT NOT NULL,
+    text        TEXT NOT NULL,
+    uploaded_by TEXT REFERENCES users(user_key),
+    created_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS lecture_chunks (
+    lecture_id INTEGER NOT NULL REFERENCES lectures(id) ON DELETE CASCADE,
+    idx        INTEGER NOT NULL,
+    text       TEXT NOT NULL,
+    PRIMARY KEY (lecture_id, idx)
 );
 
 CREATE INDEX IF NOT EXISTS attempts_by_user ON attempts (user_key, question_id, cycle);
@@ -117,6 +133,16 @@ class ResolvedReview:
 
 
 REVIEW_STATUSES = ("agreed", "changed", "commented")
+
+
+@dataclass(frozen=True)
+class LectureInfo:
+    lecture_id: int
+    topic: str
+    filename: str
+    chars: int
+    chunks: int
+    created_at: str
 
 
 @dataclass(frozen=True)
@@ -314,6 +340,47 @@ class Storage:
             old_grade5=row["grade5"], old_score=row["score"], new_grade5=new_grade5,
             comment=comment, chat_id=row["notify_chat_id"],
         )
+
+    # ------------------------------------------------------------------ лекции (D3-7)
+
+    def add_lecture(
+        self, topic: str, filename: str, text: str, chunks: list[str], uploaded_by: str | None
+    ) -> int:
+        with self._transaction():
+            lecture_id = self.conn.execute(
+                "INSERT INTO lectures (topic, filename, text, uploaded_by, created_at) "
+                "VALUES (?, ?, ?, ?, ?)", (topic, filename, text, uploaded_by, _now()),
+            ).lastrowid
+            self.conn.executemany(
+                "INSERT INTO lecture_chunks (lecture_id, idx, text) VALUES (?, ?, ?)",
+                [(lecture_id, i, c) for i, c in enumerate(chunks)],
+            )
+        return lecture_id
+
+    def lectures(self) -> list[LectureInfo]:
+        rows = self.conn.execute(
+            "SELECT l.id, l.topic, l.filename, LENGTH(l.text) AS chars, l.created_at, "
+            "(SELECT COUNT(*) FROM lecture_chunks c WHERE c.lecture_id = l.id) AS chunks "
+            "FROM lectures l ORDER BY l.topic, l.id"
+        ).fetchall()
+        return [LectureInfo(r["id"], r["topic"], r["filename"], r["chars"], r["chunks"],
+                            r["created_at"]) for r in rows]
+
+    def lecture_sources(self, topic: str) -> list[LectureSource]:
+        """Лекции темы с фрагментами — источник для RAG (D3-8)."""
+        lectures = self.conn.execute(
+            "SELECT id, filename FROM lectures WHERE topic = ? ORDER BY id", (topic,)
+        ).fetchall()
+        return [
+            LectureSource(title=lec["filename"], chunks=[r["text"] for r in self.conn.execute(
+                "SELECT text FROM lecture_chunks WHERE lecture_id = ? ORDER BY idx",
+                (lec["id"],))])
+            for lec in lectures
+        ]
+
+    def delete_lecture(self, lecture_id: int) -> bool:
+        return self.conn.execute(
+            "DELETE FROM lectures WHERE id = ?", (lecture_id,)).rowcount > 0
 
     def pending_reviews_count(self) -> int:
         return self.conn.execute(

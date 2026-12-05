@@ -7,6 +7,7 @@
 import asyncio
 import logging
 from datetime import datetime
+from html import escape
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError
@@ -35,7 +36,9 @@ from bot.render import (
 from bot.student import questions_keyboard
 from core.analytics import question_stats
 from core.config import get_settings
+from core.lectures import MAX_FILE_BYTES, LectureError, extract_text
 from core.models import Question
+from core.retrieval import chunk_material, warm_up
 from core.visual import heatmap_png
 from storage import Storage
 from storage.export import attempts_csv, journal_csv
@@ -52,6 +55,7 @@ TEACHER_COMMANDS = [
     BotCommand(command="review", description="Ответы на проверку"),
     BotCommand(command="stats", description="Сводка по вопросам"),
     BotCommand(command="export", description="Оценки в CSV для журнала"),
+    BotCommand(command="lectures", description="Загруженные лекции"),
     BotCommand(command="questions", description="Пройти вопрос как студент"),
 ]
 
@@ -72,6 +76,7 @@ def teacher_keyboard(pending: int) -> InlineKeyboardMarkup:
         [button(text=f"📋 Проверка ответов ({pending})", callback_data="t:review")],
         [button(text="📊 Сводка по вопросам", callback_data="t:stats")],
         [button(text="📚 Вопросы и рубрики", callback_data="t:questions")],
+        [button(text="📄 Лекции", callback_data="t:lectures")],
         [button(text="📤 Экспорт оценок (CSV)", callback_data="t:export")],
         [button(text="🧑‍🎓 Пройти вопрос как студент", callback_data="menu")],
     ])
@@ -202,6 +207,119 @@ async def on_export_command(
 async def on_export(query: CallbackQuery, questions: dict[str, Question], db: Storage) -> None:
     await query.answer()
     await _export(query.message, questions, db)
+
+
+# --------------------------------------------------------------------------- лекции (D3-7)
+
+
+class LectureUpload(StatesGroup):
+    topic = State()  # текст извлечён, ждём выбор темы; в данных filename и text
+
+
+def topics(questions: dict[str, Question]) -> list[str]:
+    return sorted({q.topic for q in questions.values()})
+
+
+async def _lectures(message: Message, db: Storage) -> None:
+    items = db.lectures()
+    lines = ["📄 <b>Лекции</b>", ""]
+    if items:
+        lines += [f"• {escape(i.filename)} — тема «{escape(i.topic)}», {i.chars:,} символов, "
+                  f"{i.chunks} фрагментов".replace(",", " ") for i in items]
+    else:
+        lines.append("Пока ничего не загружено — оценка опирается на конспекты из вопросов.")
+    lines += ["", ("Чтобы добавить лекцию, отправь в этот чат файл PDF, DOCX или TXT. "
+                  "Бот будет опираться на неё при оценке ответов по теме и цитировать её "
+                  "в подсказке «перечитай».")]
+    buttons = [[InlineKeyboardButton(text=f"🗑 {i.filename[:40]}",
+                                     callback_data=f"ld:{i.lecture_id}")] for i in items]
+    await message.answer("\n".join(lines), reply_markup=InlineKeyboardMarkup(
+        inline_keyboard=buttons + back_keyboard().inline_keyboard))
+
+
+@router.message(Command("lectures"))
+async def on_lectures_command(message: Message, state: FSMContext, db: Storage) -> None:
+    await state.clear()
+    await _lectures(message, db)
+
+
+@router.callback_query(F.data == "t:lectures")
+async def on_lectures(query: CallbackQuery, state: FSMContext, db: Storage) -> None:
+    await state.clear()
+    await _lectures(query.message, db)
+    await query.answer()
+
+
+@router.callback_query(F.data.startswith("ld:"))
+async def on_lecture_delete(query: CallbackQuery, db: Storage) -> None:
+    deleted = db.delete_lecture(int(query.data.removeprefix("ld:")))
+    await query.answer("Лекция удалена" if deleted else "Её уже нет")
+    await _lectures(query.message, db)
+
+
+@router.message(F.document)
+async def on_document(
+    message: Message, state: FSMContext, bot: Bot, questions: dict[str, Question]
+) -> None:
+    doc = message.document
+    name = doc.file_name or "лекция"
+    if doc.file_size and doc.file_size > MAX_FILE_BYTES:
+        await message.answer(f"Файл больше {MAX_FILE_BYTES // 1024 // 1024} МБ — раздели лекцию.")
+        return
+    status = await message.answer(f"⏳ Читаю «{escape(name)}»…")
+    try:
+        data = (await bot.download(doc)).read()
+        text = await asyncio.to_thread(extract_text, name, data)
+    except LectureError as e:
+        await status.edit_text(f"❌ «{escape(name)}» не загружена. {escape(str(e))}")
+        return
+    except TelegramAPIError:
+        log.exception("Не удалось скачать лекцию")
+        await status.edit_text("❌ Не получилось скачать файл из Telegram — попробуй ещё раз.")
+        return
+    await state.set_state(LectureUpload.topic)
+    await state.set_data({"filename": name, "text": text})
+    buttons = [[InlineKeyboardButton(text=t, callback_data=f"lt:{i}")]
+               for i, t in enumerate(topics(questions))]
+    buttons.append([InlineKeyboardButton(text="Отмена", callback_data="lt:cancel")])
+    await status.edit_text(
+        f"📄 «{escape(name)}»: извлечено {len(text):,} символов.".replace(",", " ")
+        + f"\n\n<blockquote>{escape(text[:300])}…</blockquote>\nК какой теме относится лекция?",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+
+
+@router.callback_query(F.data.startswith("lt:"), LectureUpload.topic)
+async def on_lecture_topic(
+    query: CallbackQuery, state: FSMContext, db: Storage, questions: dict[str, Question]
+) -> None:
+    data = await state.get_data()
+    await state.clear()
+    await query.message.edit_reply_markup(reply_markup=None)
+    choice = query.data.removeprefix("lt:")
+    if choice == "cancel":
+        await query.message.answer("Загрузка отменена.")
+        await query.answer()
+        return
+    topic = topics(questions)[int(choice)]
+    await query.answer()
+    chunks = await asyncio.to_thread(chunk_material, data["text"])
+    db.add_lecture(topic, data["filename"], data["text"], chunks,
+                   db.ensure_user(query.from_user.id, "teacher"))
+    try:  # эмбеддинги фрагментов считаем сейчас, а не на первом ответе студента
+        await asyncio.to_thread(warm_up, chunks)
+    except Exception:
+        log.exception("Не удалось заранее посчитать фрагменты лекции")
+    titles = ", ".join(f"«{escape(q.title)}»" for q in questions.values() if q.topic == topic)
+    await query.message.answer(
+        f"✅ Лекция «{escape(data['filename'])}» сохранена для темы «{escape(topic)}»: "
+        f"{len(chunks)} фрагментов.\nТеперь при оценке ответов на вопросы {titles} бот "
+        "опирается на неё и цитирует её в подсказке «перечитай».",
+        reply_markup=back_keyboard())
+
+
+@router.callback_query(F.data.startswith("lt:"))
+async def on_lecture_topic_stale(query: CallbackQuery) -> None:
+    await query.answer("Файл уже не в памяти — отправь его ещё раз", show_alert=True)
 
 
 class ReviewInput(StatesGroup):

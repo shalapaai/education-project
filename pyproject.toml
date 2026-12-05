@@ -18,6 +18,8 @@ dependencies = [
     "razdel>=0.5",
     "pymorphy3>=2.0",
     "matplotlib>=3.8",  # радар и граф понятий (D2-5)
+    "pypdf>=4",  # текст из PDF-лекций (D3-7)
+    "python-docx>=1.1",  # текст из DOCX-лекций (D3-7)
 ]
 # Дальше добавляются: scikit-learn и scipy (D4-*).
 
