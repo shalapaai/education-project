@@ -57,7 +57,7 @@ def embed(texts: list[str]) -> np.ndarray:
 
 
 def concept_text(c: Concept) -> str:
-    return f"{c.name}: {c.description}" if c.description else c.name
+    return c.text
 
 
 # Ключ — тексты понятий: при правке YAML кеш не устаревает

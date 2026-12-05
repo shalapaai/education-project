@@ -27,6 +27,7 @@ async def one(n: int, sample: dict, questions: dict) -> str:
     covered = [x.id for x in a.concepts if x.status == "covered"]
     partial = [x.id for x in a.concepts if x.status == "partial"]
     wrong = [x.id for x in a.concepts if x.status == "wrong"]
+    reread = "".join(f"   перечитать про {h.concept_ids}: «{h.text[:150]}…»\n" for h in e.reread)
     return (
         f"#{n} {q.id} — {sample['kind']}  ({dt:.1f} с)\n"
         f"   ожидание: {sample['expect']}\n"
@@ -39,6 +40,7 @@ async def one(n: int, sample: dict, questions: dict) -> str:
         f"   понятия: covered={covered} partial={partial} wrong={wrong}\n"
         f"   заблуждения: {[m.id for m in a.misconceptions]}\n"
         f"   студенту: {a.feedback_student}\n"
+        f"{reread}"
         f"   подсказка: {a.hint_question}\n"
         f"   преподавателю: {a.note_teacher}\n"
     )

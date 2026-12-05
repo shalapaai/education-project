@@ -99,7 +99,8 @@ def _clean_answer(answer: str) -> str:
     return text[:MAX_ANSWER_CHARS]
 
 
-def build_user_prompt(question: Question, answer: str) -> str:
+def build_user_prompt(question: Question, answer: str, material: str | None = None) -> str:
+    """material — фрагменты лекции (RAG); по умолчанию — вся лекция из вопроса."""
     concepts = "\n".join(
         f"- {c.id}: {c.name}" + (f" — {c.description}" if c.description else "")
         for c in question.concepts
@@ -116,7 +117,7 @@ def build_user_prompt(question: Question, answer: str) -> str:
 Целевой уровень по Блуму: {question.bloom_target}. Требуется применение: {application}.
 
 ФРАГМЕНТ ЛЕКЦИИ:
-{question.material.strip()}
+{(material or question.material).strip()}
 
 ЭТАЛОННЫЙ ОТВЕТ (студенту не показывать):
 {question.reference_answer.strip()}
@@ -149,13 +150,16 @@ def get_client() -> AsyncOpenAI:
 
 
 async def assess(
-    question: Question, answer: str, client: AsyncOpenAI | None = None
+    question: Question,
+    answer: str,
+    client: AsyncOpenAI | None = None,
+    material: str | None = None,
 ) -> LLMAssessment:
     """Оценивает ответ студента. AnswerError — ответ нельзя оценивать, LLMError — сбой модели."""
     client = client or get_client()
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": build_user_prompt(question, answer)},
+        {"role": "user", "content": build_user_prompt(question, answer, material)},
     ]
     last_error = ""
     for attempt in range(1, ATTEMPTS + 1):

@@ -27,6 +27,10 @@ def render_question(q: Question) -> str:
     )
 
 
+def _shorten(text: str, limit: int = 350) -> str:
+    return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + "…"
+
+
 def _concept_list(q: Question, e: Evaluation, status: str) -> str:
     return ", ".join(escape(q.concept(c.id).name) for c in q.concepts
                      if e.llm.concept_status(c.id) == status)
@@ -66,6 +70,11 @@ def render_evaluation(q: Question, e: Evaluation, teacher: bool = False) -> str:
         ]
 
     lines += ["", f"💬 {escape(e.llm.feedback_student)}"]
+    if e.reread:
+        lines += ["", "📖 <b>Перечитай в лекции:</b>"]
+        for hint in e.reread:
+            about = ", ".join(escape(q.concept(cid).name) for cid in hint.concept_ids)
+            lines.append(f"<i>про {about}:</i>\n<blockquote>{escape(_shorten(hint.text))}</blockquote>")
     if e.llm.hint_question:
         lines.append(f"❓ <i>{escape(e.llm.hint_question)}</i>")
 

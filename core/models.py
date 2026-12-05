@@ -41,6 +41,11 @@ class Concept(_Strict):
     name: str = Field(min_length=1)
     description: str = ""
 
+    @property
+    def text(self) -> str:
+        """«Название: описание» — так понятие сравнивается с текстом по смыслу."""
+        return f"{self.name}: {self.description}" if self.description else self.name
+
 
 class Relation(_Strict):
     """Связь между понятиями. В YAML пишется списком: [source, подпись, target]."""
@@ -210,6 +215,13 @@ class ConceptMatch(BaseModel):
     covered: bool  # similarity ≥ порога
 
 
+class LectureHint(BaseModel):
+    """Фрагмент лекции, который стоит перечитать, и понятия, к которым он относится (D2-3)."""
+
+    concept_ids: list[str]
+    text: str
+
+
 class Evaluation(BaseModel):
     """Итог оценки одного ответа — то, что видят студент, преподаватель и хранилище."""
 
@@ -225,3 +237,4 @@ class Evaluation(BaseModel):
     verdict: Verdict
     needs_review: bool = False
     review_reasons: list[str] = []
+    reread: list[LectureHint] = []  # что перечитать в лекции по пробелам ответа
