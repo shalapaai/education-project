@@ -1,4 +1,4 @@
-"""D1-4: интегральная оценка, вердикт, 5-балльная шкала, флаг ручной проверки."""
+"""D1-4, D2-4: интегральная оценка, гибридная полнота, вердикт, шкала, флаг проверки."""
 import asyncio
 import json
 from pathlib import Path
@@ -6,10 +6,17 @@ from pathlib import Path
 import pytest
 from conftest import FakeClient
 
-from core.models import Criteria, LLMAssessment
+from core.models import ConceptAssessment, ConceptMatch, Criteria, LLMAssessment
 from core.pipeline import evaluate
 from core.questions import load_question
-from core.scoring import build_evaluation, grade5, integral_score, verdict
+from core.scoring import (
+    build_evaluation,
+    embedding_coverage,
+    grade5,
+    hybrid_completeness,
+    integral_score,
+    verdict,
+)
 
 QUESTION = load_question(Path(__file__).parent / "fixtures" / "questions" / "hash_table.yaml")
 # Тот же вопрос, но на уровне «применение» — критерий A учитывается
@@ -136,3 +143,42 @@ def test_pipeline_end_to_end() -> None:
         QUESTION, "Хеш-функция считает индекс.", FakeClient(json.dumps(raw)), use_embeddings=False
     ))
     assert (e.score, e.grade5, e.verdict) == (86.8, 5, "полный")
+
+
+# ----------------------------------------------------------------- гибрид (D2-4)
+
+
+def matches(**covered: bool) -> list[ConceptMatch]:
+    return [ConceptMatch(concept_id=k, similarity=0.7 if v else 0.3, evidence="…", covered=v)
+            for k, v in covered.items()]
+
+
+def test_hybrid_completeness() -> None:
+    assert hybrid_completeness(0.4, None) == 0.4  # без эмбеддингов — только модель
+    assert hybrid_completeness(0.4, 0.8) == pytest.approx(0.6)
+
+
+def test_hybrid_c_goes_into_score() -> None:
+    e = build_evaluation(QUESTION, "ответ", llm(crit(0.8, 1, 0.9, 0.75)), c_emb=0.6)
+    assert e.criteria.C == pytest.approx(0.7) and e.llm.criteria.C == 0.8
+    assert e.score == integral_score(QUESTION, crit(0.7, 1, 0.9, 0.75), 0)
+    assert not e.needs_review  # расхождение 0.2 — в пределах нормы
+
+
+def test_divergence_flagged() -> None:
+    # «вода» с ключевыми словами: близко по смыслу, но модель видит, что ничего не объяснено
+    e = build_evaluation(QUESTION, "ответ", llm(crit(0.15, 0.5, 0.3, 0.1)), c_emb=0.57)
+    assert e.needs_review and any("расходятся" in r for r in e.review_reasons)
+    e = build_evaluation(QUESTION, "ответ", llm(crit(0.7, 1, 1, 1)), c_emb=0.3)
+    assert e.needs_review  # в обратную сторону тоже
+
+
+def test_wrong_concepts_not_credited_by_embeddings() -> None:
+    a = llm(crit(0.5, 0.5, 0.5, 0.5)).model_copy(update={"concepts": [
+        ConceptAssessment(id="worst_case", status="wrong"),
+        ConceptAssessment(id="hash_fn", status="covered"),
+    ]})
+    ms = matches(worst_case=True, hash_fn=True, bucket=False, collision=False)
+    assert embedding_coverage(a, 0.5, ms) == 0.25  # worst_case близко, но неверно
+    e = build_evaluation(QUESTION, "ответ", a, c_emb=0.5, concept_matches=ms)
+    assert e.c_emb == 0.25 and e.criteria.C == pytest.approx(0.375)

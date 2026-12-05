@@ -3,6 +3,10 @@
 Положительные веса нормируются на их сумму, поэтому до штрафа S лежит в [0, 1].
 Если вопрос не требует применения (уровень Блума ниже «применения»), ε = 0 —
 и вклад остальных критериев перенормируется. Итог переводится в шкалу 0–100.
+
+Полнота C гибридная (D2-4): C = 0.5·C_emb + 0.5·C_llm. Сильное расхождение двух оценок
+(например, «вода» с ключевыми словами: близко по смыслу, но ничего не объяснено) —
+повод отдать ответ преподавателю.
 """
 from core.models import (
     NEW_MISCONCEPTION,
@@ -17,6 +21,8 @@ from core.models import (
 NEW_MISCONCEPTION_SEVERITY = 0.3  # заблуждение не из базы: тяжесть неизвестна
 SEVERE_MISCONCEPTION = 0.5  # с такой тяжестью ответ не может быть «полным»
 LOW_CONFIDENCE = 0.6  # ниже — ответ уходит преподавателю
+HYBRID_EMB_WEIGHT = 0.5  # доля эмбеддингов в гибридной полноте C
+DIVERGENCE = 0.3  # |C_emb − C_llm| больше — ответ уходит преподавателю
 
 VERDICT_FULL = 75  # S ≥ 75 — полный
 VERDICT_PARTIAL = 40  # 40 ≤ S < 75 — частичный, ниже — ошибочный
@@ -31,6 +37,26 @@ def misconception_severities(question: Question, llm: LLMAssessment) -> list[flo
         base = question.misconception(found.id)
         severities.append(base.severity if base else NEW_MISCONCEPTION_SEVERITY)
     return severities
+
+
+def embedding_coverage(
+    llm: LLMAssessment, c_emb: float | None, matches: list[ConceptMatch]
+) -> float | None:
+    """C_emb без понятий, которые модель признала изложенными неверно.
+
+    Косинусная близость не видит ошибок: «в худшем случае тоже O(1)» близко к понятию
+    о худшем случае. Поэтому такие понятия эмбеддингам не засчитываем.
+    """
+    if c_emb is None or not matches:
+        return c_emb
+    covered = sum(m.covered and llm.concept_status(m.concept_id) != "wrong" for m in matches)
+    return round(covered / len(matches), 4)
+
+
+def hybrid_completeness(c_llm: float, c_emb: float | None) -> float:
+    if c_emb is None:  # эмбеддинги недоступны — только оценка модели
+        return c_llm
+    return round(HYBRID_EMB_WEIGHT * c_emb + (1 - HYBRID_EMB_WEIGHT) * c_llm, 4)
 
 
 def integral_score(question: Question, criteria: Criteria, m: float) -> float:
@@ -69,7 +95,10 @@ def build_evaluation(
     concept_matches: list[ConceptMatch] | None = None,
 ) -> Evaluation:
     """Досчитывает по ответу модели балл, вердикт, оценку и флаг ручной проверки."""
-    criteria = llm.criteria  # в D2-4 полнота C станет гибридом с c_emb
+    matches = concept_matches or []
+    c_emb = embedding_coverage(llm, c_emb, matches)
+    c_llm = llm.criteria.C
+    criteria = llm.criteria.model_copy(update={"C": hybrid_completeness(c_llm, c_emb)})
     severities = misconception_severities(question, llm)
     m = min(1.0, sum(severities))  # M — сумма тяжестей, не больше 1
     score = integral_score(question, criteria, m)
@@ -86,13 +115,17 @@ def build_evaluation(
         reasons.append("грубое заблуждение")
     if any(f.id == NEW_MISCONCEPTION for f in llm.misconceptions):
         reasons.append("заблуждение не из базы — стоит проверить и, может быть, добавить в рубрику")
+    if c_emb is not None and abs(c_emb - c_llm) > DIVERGENCE:
+        reasons.append(
+            f"полнота по эмбеддингам ({c_emb:.2f}) и по оценке модели ({c_llm:.2f}) расходятся"
+        )
 
     return Evaluation(
         question_id=question.id,
         answer=answer,
         llm=llm,
         c_emb=c_emb,
-        concept_matches=concept_matches or [],
+        concept_matches=matches,
         criteria=criteria,
         penalty_m=m,
         score=score,

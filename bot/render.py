@@ -85,6 +85,9 @@ def render_evaluation(q: Question, e: Evaluation, teacher: bool = False) -> str:
             (f"Уровень ответа по Блуму: {escape(e.llm.bloom_level)} "
              f"(цель — {escape(q.bloom_target)}); уверенность модели {e.llm.confidence:.2f}"),
         ]
+        if e.c_emb is not None:
+            lines.append(f"Полнота: по эмбеддингам {e.c_emb:.2f}, по модели "
+                         f"{e.llm.criteria.C:.2f} → итог {e.criteria.C:.2f}")
         if e.llm.note_teacher:
             lines.append(escape(e.llm.note_teacher))
         if e.needs_review:

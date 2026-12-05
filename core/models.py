@@ -228,9 +228,10 @@ class Evaluation(BaseModel):
     question_id: str
     answer: str
     llm: LLMAssessment
-    c_emb: float | None = Field(default=None, ge=0, le=1)  # покрытие по эмбеддингам (D2-2)
+    # Покрытие по эмбеддингам (D2-2) без понятий, которые LLM признала неверными
+    c_emb: float | None = Field(default=None, ge=0, le=1)
     concept_matches: list[ConceptMatch] = []  # по каждому понятию: близость и фрагмент
-    criteria: Criteria  # итоговые критерии (C может быть гибридным)
+    criteria: Criteria  # итоговые критерии; C — гибрид C_emb и C_llm (D2-4)
     penalty_m: Unit  # M — сумма severity найденных заблуждений, не больше 1
     score: float = Field(ge=0, le=100)  # S в шкале 0–100
     grade5: int = Field(ge=1, le=5)
