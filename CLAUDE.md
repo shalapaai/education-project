@@ -26,6 +26,7 @@ python -m eval.run_eval            # прогон датасета → eval/resu
 python -m eval.baselines           # 5 бейзлайнов → eval/results/baselines.csv (без LLM)
 python -m eval.metrics             # метод × метрика по разметке data/dataset/private/labels_*.csv
 python -m eval.robustness          # атаки, крайние случаи, разброс → docs/ROBUSTNESS.md (кеш)
+python -m eval.plots               # графики для защиты → docs/figures/*.png
 python -m bot.main                 # запуск бота
 pytest                             # тесты
 ruff check .                       # линтер

@@ -193,6 +193,13 @@ def read_csv(path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(f))
 
 
+def expert_means(experts: dict[str, dict[str, dict[str, object]]]) -> dict[str, float]:
+    """Средняя оценка экспертов по ответам, размеченным всеми, — цель для метрик."""
+    names = sorted(experts)
+    common = set.intersection(*(set(experts[n]) for n in names))
+    return {i: sum(experts[n][i]["score"] for n in names) / len(names) for i in common}
+
+
 def compute(
     experts: dict[str, dict[str, dict[str, object]]],
     baselines: list[dict[str, str]],
@@ -200,13 +207,13 @@ def compute(
 ) -> tuple[list[Row], dict[str, dict[str, float]]]:
     """Таблица «метод × метрика» и F1 по заблуждениям."""
     names = sorted(experts)
-    common = set.intersection(*(set(experts[n]) for n in names))
+    means = expert_means(experts)
     rows_by_label = {r["label_id"]: r for r in baselines}
-    ids = sorted(common & set(rows_by_label))
+    ids = sorted(set(means) & set(rows_by_label))
     if len(ids) < FOLDS * 2:
         raise ValueError(f"Размечено и оценено системой всего {len(ids)} ответов — мало для "
                          "метрик (нужно хотя бы 10)")
-    target = [sum(experts[n][i]["score"] for n in names) / len(names) for i in ids]
+    target = [means[i] for i in ids]
 
     rows: list[Row] = []
     if len(names) >= 2:  # согласие экспертов — верхняя планка
