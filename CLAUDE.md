@@ -25,6 +25,7 @@ python eval/generate.py labeling   # таблица для слепой разм
 python -m eval.run_eval            # прогон датасета → eval/results/results.csv (кеш запросов)
 python -m eval.baselines           # 5 бейзлайнов → eval/results/baselines.csv (без LLM)
 python -m eval.metrics             # метод × метрика по разметке data/dataset/private/labels_*.csv
+python -m eval.robustness          # атаки, крайние случаи, разброс → docs/ROBUSTNESS.md (кеш)
 python -m bot.main                 # запуск бота
 pytest                             # тесты
 ruff check .                       # линтер
