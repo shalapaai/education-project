@@ -23,6 +23,7 @@ python scripts/tune_threshold.py   # подбор порога близости 
 python eval/generate.py generate   # синтетические ответы → data/dataset/answers.csv (кеш)
 python eval/generate.py labeling   # таблица для слепой разметки (docs/DATASET.md)
 python -m eval.run_eval            # прогон датасета → eval/results/results.csv (кеш запросов)
+python -m eval.baselines           # 5 бейзлайнов → eval/results/baselines.csv (без LLM)
 python -m bot.main                 # запуск бота
 pytest                             # тесты
 ruff check .                       # линтер
