@@ -20,6 +20,7 @@ dist/
 *.secret
 *.sqlite3
 eval/cache/
+eval/results/
 
 # Реальные ответы студентов и разметка по ним — не в публичный репозиторий
 data/dataset/private/

@@ -125,22 +125,29 @@ class Question(_Strict):
 
 # --------------------------------------------------------------------------- ответ LLM
 
+class _FromLLM(BaseModel):
+    """Ответ модели: лишний ключ — не ошибка (на прогоне D4-1 модель добавляла «note»
+    в понятия, и это стоило повторного запроса). Ошибка — неверные значения."""
+
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+
 ConceptStatus = Literal["covered", "partial", "missing", "wrong"]
 RelationStatus = Literal["correct", "missing", "wrong"]
 
 
-class ConceptAssessment(_Strict):
+class ConceptAssessment(_FromLLM):
     id: str
     status: ConceptStatus
     evidence: str = ""  # цитата из ответа студента
 
 
-class RelationAssessment(_Strict):
+class RelationAssessment(_FromLLM):
     index: int = Field(ge=0)  # номер связи в Question.relations
     status: RelationStatus
 
 
-class Criteria(_Strict):
+class Criteria(_FromLLM):
     """Критерии из статьи, каждый от 0 до 1."""
 
     C: Unit  # полнота
@@ -150,7 +157,7 @@ class Criteria(_Strict):
     A: Unit  # применение
 
 
-class FoundMisconception(_Strict):
+class FoundMisconception(_FromLLM):
     id: str  # id из базы вопроса или "new"
     quote: str = Field(min_length=1)  # цитата из ответа студента
     explanation: str = Field(min_length=1)

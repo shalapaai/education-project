@@ -169,3 +169,16 @@ def test_data_questions_valid() -> None:
         assert 5 <= len(q.concepts) <= 7, q.id
         assert 3 <= len(q.relations) <= 4, q.id
         assert 2 <= len(q.misconceptions) <= 3, q.id
+
+
+def test_llm_extra_keys_in_nested_objects_ignored() -> None:
+    """D4-1: модель иногда добавляет «note» в понятие — это не повод для повтора."""
+    data = {
+        "concepts": [{"id": "hash_fn", "status": "covered", "note": ""}],
+        "relations": [{"index": 0, "status": "correct", "why": "…"}],
+        "criteria": {"C": 0.5, "R": 1, "L": 0.5, "D": 0.5, "A": 0, "M": 0.1},
+        "misconceptions": [{"id": "new", "quote": "…", "explanation": "…", "severity": 1}],
+        "bloom_level": "понимание", "feedback_student": "…", "confidence": 0.9,
+    }
+    a = LLMAssessment.model_validate(data)
+    assert a.concepts[0].status == "covered" and a.criteria.C == 0.5

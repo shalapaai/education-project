@@ -22,6 +22,7 @@ python scripts/try_assess.py       # прогон оценщика на data/sam
 python scripts/tune_threshold.py   # подбор порога близости эмбеддингов (LLM кешируется)
 python eval/generate.py generate   # синтетические ответы → data/dataset/answers.csv (кеш)
 python eval/generate.py labeling   # таблица для слепой разметки (docs/DATASET.md)
+python -m eval.run_eval            # прогон датасета → eval/results/results.csv (кеш запросов)
 python -m bot.main                 # запуск бота
 pytest                             # тесты
 ruff check .                       # линтер

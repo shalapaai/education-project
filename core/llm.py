@@ -20,6 +20,10 @@ log = logging.getLogger(__name__)
 MAX_ANSWER_CHARS = 4000  # длиннее не бывает у честного ответа; защищает бюджет
 MIN_ANSWER_CHARS = 3
 ATTEMPTS = 2  # первая попытка + один повтор
+# 2000 не хватало: на прогоне датасета (D4-1) 6 из 47 ответов обрезались по длине
+# (finish_reason=length), JSON на русском до ~1900 токенов. Платится только сгенерированное.
+MAX_TOKENS = 4000
+
 ANSWER_OPEN = "<<<ОТВЕТ_СТУДЕНТА"
 ANSWER_CLOSE = "ОТВЕТ_СТУДЕНТА>>>"
 
@@ -169,7 +173,7 @@ async def assess(
             messages=messages,
             response_format={"type": "json_object"},
             temperature=0,
-            max_tokens=2000,
+            max_tokens=MAX_TOKENS,
         )
         content = resp.choices[0].message.content or ""
         if resp.usage:
