@@ -31,13 +31,19 @@ embeddings = [
     "sentence-transformers>=3.0",
     "numpy>=1.26",
 ]
+# HTTP API под будущий веб (D5-1): python -m api
+api = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+]
 dev = [
     "pytest>=8",
     "ruff>=0.6",
+    "fastapi>=0.115",  # тесты API
 ]
 
 [tool.setuptools.packages.find]
-include = ["core*", "bot*", "storage*"]
+include = ["core*", "bot*", "storage*", "api*"]
 
 [tool.ruff]
 line-length = 100

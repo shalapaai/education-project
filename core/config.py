@@ -27,6 +27,11 @@ class Settings(BaseSettings):
     database_path: Path = ROOT / "data" / "bot.db"
     pseudonym_secret: SecretStr | None = None
 
+    # HTTP API (D5-1). Без токена /evaluate открыт всем, кто достучится до адреса
+    api_token: SecretStr | None = None
+    api_host: str = "127.0.0.1"  # 0.0.0.0 — слушать снаружи (тогда задай API_TOKEN)
+    api_port: int = 8000
+
     bot_token: SecretStr | None = None
     # В .env: TEACHER_IDS=123456,@username — числовые ID и/или ники через запятую
     teacher_ids_raw: str = Field(default="", validation_alias="TEACHER_IDS")

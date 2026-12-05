@@ -16,7 +16,7 @@
 ```bash
 source .venv/bin/activate          # окружение (Python ≥ 3.12)
 pip install torch --index-url https://download.pytorch.org/whl/cpu   # сначала torch CPU
-pip install -e ".[dev,embeddings]" # зависимости
+pip install -e ".[dev,embeddings,api]" # зависимости
 python scripts/check_deepseek.py   # проверка ключа, баланса и JSON-режима DeepSeek
 python scripts/try_assess.py       # прогон оценщика на data/samples/answers.yaml (тратит токены)
 python scripts/tune_threshold.py   # подбор порога близости эмбеддингов (LLM кешируется)
@@ -28,13 +28,14 @@ python -m eval.metrics             # метод × метрика по разм�
 python -m eval.robustness          # атаки, крайние случаи, разброс → docs/ROBUSTNESS.md (кеш)
 python -m eval.plots               # графики для защиты → docs/figures/*.png
 python -m bot.main                 # запуск бота
+python -m api                      # HTTP API, Swagger: http://127.0.0.1:8000/docs
 pytest                             # тесты
 ruff check .                       # линтер
 ```
 
 ## Правила
 
-- **`core/` не импортирует `bot/`, `storage/`** (и будущий `api/`). Интерфейсы — тонкие обёртки над
+- **`core/` не импортирует `bot/`, `storage/`, `api/`.** Интерфейсы — тонкие обёртки над
   `core.pipeline.evaluate()`, чтобы потом подключить веб без переделки ядра.
 - **Секреты только в `.env`**, он в `.gitignore`. Никогда не коммитить ключи и токены, не
   выводить их в логи. Новые переменные — сразу в `.env.example` и `core/config.py`.
