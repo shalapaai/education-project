@@ -93,7 +93,7 @@
 | ID | Задача | Что сделать | Готово, когда | Кто | Приор. |
 |---|---|---|---|---|---|
 | D5-1 | API под будущий веб | `python -m api` (FastAPI, Swagger на `/docs`): `POST /evaluate` → `Evaluation` через тот же `core.pipeline.evaluate()`, `GET /questions` без эталона и рубрики, `GET /health`. Лекции для RAG — из базы бота, попытки не пишутся. Защита бюджета: `API_TOKEN` (Bearer), по умолчанию слушает 127.0.0.1, не больше 4 оценок одновременно. Показывает, что ядро не зависит от интерфейса | `/docs` открывается, оценка через API работает | 🤖 | Could |
-| D5-2 | Запуск | Docker или systemd на VPS, либо запуск с ноутбука на защите. Заранее проверить, что из сети на месте защиты доступны Telegram и DeepSeek | Бот работает без твоего терминала | 🤝 | Should |
+| D5-2 | Запуск | [docs/DEPLOY.md](docs/DEPLOY.md): `docker compose up -d --build` (образ с CPU-torch и запечённой моделью эмбеддингов, база в томе, не root; API — `--profile api`), systemd-юнит `deploy/formative-bot.service`, либо ноутбук. Перед защитой на месте — `python scripts/check_network.py` (Telegram, DeepSeek и баланс, эмбеддинги из кеша, без трат) | Бот работает без твоего терминала | 🤝 | Should |
 | D5-3 | README | Установка, схема модулей, таблица «статья → код» (раздел 7), метрики, ограничения | Человек со стороны запускает проект по README | 🤖 | Must |
 | D5-4 | Презентация | Проблема → архитектура → демо → метрики → ограничения → планы (веб, интеграция с LMS, граф знаний из лекций) | 8–10 слайдов | 🤝 | Must |
 | D5-5 | Репетиция | Прогон демо по сценарию и **запись резервного видео** на случай проблем с сетью или API | Видео сохранено | 👤 | Must |
@@ -142,6 +142,7 @@ education-project/
 │   └── pipeline.py        # evaluate(question, answer) -> Evaluation
 ├── bot/                   # aiogram: студент и преподаватель
 ├── api/                   # FastAPI: /evaluate, /questions, Swagger (D5-1)
+├── deploy/                # systemd-юнит; Dockerfile и docker-compose.yml — в корне
 ├── storage/               # SQLite
 ├── data/
 │   ├── questions/*.yaml   # вопрос, лекция, эталон, понятия, связи, заблуждения

@@ -18,6 +18,7 @@ source .venv/bin/activate          # окружение (Python ≥ 3.12)
 pip install torch --index-url https://download.pytorch.org/whl/cpu   # сначала torch CPU
 pip install -e ".[dev,embeddings,api]" # зависимости
 python scripts/check_deepseek.py   # проверка ключа, баланса и JSON-режима DeepSeek
+python scripts/check_network.py    # перед защитой: доступны ли Telegram, DeepSeek, эмбеддинги
 python scripts/try_assess.py       # прогон оценщика на data/samples/answers.yaml (тратит токены)
 python scripts/tune_threshold.py   # подбор порога близости эмбеддингов (LLM кешируется)
 python eval/generate.py generate   # синтетические ответы → data/dataset/answers.csv (кеш)
@@ -29,6 +30,7 @@ python -m eval.robustness          # атаки, крайние случаи, р
 python -m eval.plots               # графики для защиты → docs/figures/*.png
 python -m bot.main                 # запуск бота
 python -m api                      # HTTP API, Swagger: http://127.0.0.1:8000/docs
+docker compose up -d --build       # бот в Docker (+ --profile api); см. docs/DEPLOY.md
 pytest                             # тесты
 ruff check .                       # линтер
 ```
@@ -57,6 +59,8 @@ ruff check .                       # линтер
   кеша; если зависает скачивание — `HF_HUB_DISABLE_XET=1`.
 - Агент **не размечает** датасет и не выставляет экспертные оценки — иначе валидация
   сравнивает LLM с LLM. Эталоны и рубрики пишет/проверяет человек.
+- Бот с одним токеном запускать только в одном месте (Docker или терминал), иначе Telegram
+  отвечает `Conflict`. Не запускать бота в Docker, пока работает экземпляр владельца.
 - Telegram ID в базе не хранить: только псевдоним `Storage.user_key()` (HMAC с секретом).
 - Реальные ответы студентов и разметка по ним — только в `data/dataset/private/`
   (в `.gitignore`), не в публичный репозиторий.

@@ -1,0 +1,29 @@
+# Запуск (D5-2): docker compose up -d --build         — бот
+#                docker compose --profile api up -d   — бот и HTTP API (только API: ... up -d api)
+# Секреты — из .env рядом с этим файлом (в образ он не копируется).
+services:
+  bot:
+    build: .
+    image: formative-assessment
+    env_file: .env
+    volumes:
+      - state:/app/state
+    restart: unless-stopped
+    logging:
+      options: {max-size: "10m", max-file: "3"}
+
+  api:
+    image: formative-assessment
+    profiles: ["api"]
+    command: ["python", "-m", "api"]
+    env_file: .env
+    environment:
+      API_HOST: 0.0.0.0  # внутри контейнера; снаружи порт открыт только на localhost
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - state:/app/state  # та же база: лекции для RAG
+    restart: unless-stopped
+
+volumes:
+  state:

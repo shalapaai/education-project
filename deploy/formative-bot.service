@@ -1,0 +1,24 @@
+# systemd-юнит бота без Docker (D5-2). Установка на VPS:
+#   sudo cp deploy/formative-bot.service /etc/systemd/system/
+#   поправить User и пути ниже под свой сервер
+#   sudo systemctl daemon-reload && sudo systemctl enable --now formative-bot
+#   journalctl -u formative-bot -f        # логи
+[Unit]
+Description=Telegram-бот формирующего оценивания
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=bot
+WorkingDirectory=/opt/education-project
+# .env читает сам бот (core.config), здесь его подключать не нужно
+Environment=PYTHONUNBUFFERED=1 HF_HUB_DISABLE_XET=1
+ExecStart=/opt/education-project/.venv/bin/python -m bot.main
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

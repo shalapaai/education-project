@@ -1,0 +1,20 @@
+# В образ не попадают секреты, данные и всё лишнее (D5-2)
+.env
+.env.*
+!.env.example
+.git
+.venv
+**/__pycache__
+*.egg-info
+.pytest_cache
+.ruff_cache
+*.db
+*.db-wal
+*.db-shm
+*.secret
+data/dataset
+eval
+tests
+docs
+ROADMAP.xlsx
+.~lock.*
