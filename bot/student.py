@@ -175,15 +175,16 @@ async def on_answer(
         )
         return
     # Попытка засчитана только сейчас: короткий ответ и сбой модели попытку не тратят
+    teacher = is_teacher(message)
     saved = db.save_attempt(key, q.id, data["cycle"], e, get_settings().deepseek_model,
-                            chat_id=message.chat.id)
+                            chat_id=message.chat.id, allow_review=not teacher)
     final = is_final(attempt, e)
     await state.set_state(None)  # question_id и cycle остаются для «Попытка N»
     log.info("%s: попытка %d, S=%.1f, %s%s", q.id, attempt, e.score, e.verdict,
              f", на проверку #{saved.review_id}" if saved.review_id else "")
 
-    card = render_evaluation(q, e, teacher=is_teacher(message), attempt=attempt,
-                             previous=previous)
+    card = render_evaluation(q, e, teacher=teacher, attempt=attempt, previous=previous,
+                             sent_to_review=saved.review_id is not None)
     keyboard = after_result_keyboard(q.id, None if final else attempt + 1)
     if final:  # эталон отдельным сообщением, кнопки — под ним, в самом низу
         card_keyboard, reference = None, render_reference(q, e, attempt)

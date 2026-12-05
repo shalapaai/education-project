@@ -23,7 +23,7 @@ from core.models import Evaluation
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2  # 2: teacher_reviews.new_grade5 (D3-3)
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
     user_key   TEXT PRIMARY KEY,               -- HMAC от Telegram ID
@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS teacher_reviews (
     reasons        TEXT NOT NULL,                     -- почему ответ попал на проверку
     reviewer_key   TEXT,
     new_score      REAL,
+    new_grade5     INTEGER,                           -- оценка преподавателя 1–5 (D3-3)
     comment        TEXT,
     notify_chat_id INTEGER,                           -- только пока проверка не завершена
     created_at     TEXT NOT NULL,
@@ -89,6 +90,36 @@ def load_secret(configured: str | None, db_path: Path) -> bytes:
 
 
 @dataclass(frozen=True)
+class ReviewItem:
+    """Ответ в очереди на проверку."""
+
+    review_id: int
+    reasons: str
+    user_key: str
+    question_id: str
+    attempt_no: int
+    evaluation: Evaluation
+    remaining: int  # сколько всего ждёт проверки, включая этот
+
+
+@dataclass(frozen=True)
+class ResolvedReview:
+    """Итог проверки — что сообщить студенту."""
+
+    review_id: int
+    status: str
+    question_id: str
+    old_grade5: int
+    old_score: float
+    new_grade5: int | None
+    comment: str | None
+    chat_id: int | None  # куда отправить; в базе уже стёрт
+
+
+REVIEW_STATUSES = ("agreed", "changed", "commented")
+
+
+@dataclass(frozen=True)
 class SavedAttempt:
     attempt_id: int
     attempt_no: int
@@ -108,7 +139,14 @@ class Storage:
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.execute("PRAGMA journal_mode = WAL")
         self.conn.executescript(SCHEMA)
+        self._migrate()
         self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    def _migrate(self) -> None:
+        """База, созданная прошлой версией: CREATE IF NOT EXISTS не добавит новые колонки."""
+        columns = {r["name"] for r in self.conn.execute("PRAGMA table_info(teacher_reviews)")}
+        if "new_grade5" not in columns:
+            self.conn.execute("ALTER TABLE teacher_reviews ADD COLUMN new_grade5 INTEGER")
 
     def close(self) -> None:
         self.conn.close()
@@ -160,8 +198,11 @@ class Storage:
         evaluation: Evaluation,
         model: str,
         chat_id: int | None = None,
+        allow_review: bool = True,
     ) -> SavedAttempt:
-        """Попытка, её оценка и (если нужен флаг) заявка на проверку — одной транзакцией."""
+        """Попытка, её оценка и (если нужен флаг) заявка на проверку — одной транзакцией.
+
+        allow_review=False — попытки преподавателя в очередь проверки не попадают."""
         with self._transaction():
             attempt_no = self.conn.execute(
                 "SELECT COUNT(*) FROM attempts WHERE user_key = ? AND question_id = ? "
@@ -179,7 +220,7 @@ class Storage:
                  int(evaluation.needs_review), model, evaluation.model_dump_json()),
             )
             review_id = None
-            if evaluation.needs_review:
+            if evaluation.needs_review and allow_review:
                 review_id = self.conn.execute(
                     "INSERT INTO teacher_reviews (attempt_id, reasons, notify_chat_id, "
                     "created_at) VALUES (?, ?, ?, ?)",
@@ -205,6 +246,60 @@ class Storage:
             "SELECT COUNT(DISTINCT a.user_key) FROM attempts a "
             "JOIN users u ON u.user_key = a.user_key WHERE u.role = 'student'"
         ).fetchone()[0]
+
+    # ------------------------------------------------------------------ проверка (D3-3)
+
+    def next_review(self, after_id: int = 0) -> ReviewItem | None:
+        """Самый старый непроверенный ответ с id больше after_id (after_id — «пропустить»)."""
+        row = self.conn.execute(
+            "SELECT r.id, r.reasons, a.user_key, a.question_id, a.attempt_no, e.data "
+            "FROM teacher_reviews r JOIN attempts a ON a.id = r.attempt_id "
+            "JOIN evaluations e ON e.attempt_id = a.id "
+            "WHERE r.status = 'pending' AND r.id > ? ORDER BY r.id LIMIT 1",
+            (after_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return ReviewItem(
+            review_id=row["id"], reasons=row["reasons"], user_key=row["user_key"],
+            question_id=row["question_id"], attempt_no=row["attempt_no"],
+            evaluation=Evaluation.model_validate_json(row["data"]),
+            remaining=self.pending_reviews_count(),
+        )
+
+    def resolve_review(
+        self,
+        review_id: int,
+        reviewer_key: str,
+        status: str,
+        new_grade5: int | None = None,
+        comment: str | None = None,
+    ) -> ResolvedReview | None:
+        """Закрыть заявку. None — её уже закрыли (например, другой преподаватель)."""
+        if status not in REVIEW_STATUSES:
+            raise ValueError(f"неизвестный статус проверки: {status}")
+        if new_grade5 is not None and not 1 <= new_grade5 <= 5:
+            raise ValueError("оценка — от 1 до 5")
+        with self._transaction():
+            row = self.conn.execute(
+                "SELECT r.notify_chat_id, a.question_id, e.grade5, e.score "
+                "FROM teacher_reviews r JOIN attempts a ON a.id = r.attempt_id "
+                "JOIN evaluations e ON e.attempt_id = a.id "
+                "WHERE r.id = ? AND r.status = 'pending'",
+                (review_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            self.conn.execute(
+                "UPDATE teacher_reviews SET status = ?, reviewer_key = ?, new_grade5 = ?, "
+                "comment = ?, notify_chat_id = NULL, resolved_at = ? WHERE id = ?",
+                (status, reviewer_key, new_grade5, comment, _now(), review_id),
+            )
+        return ResolvedReview(
+            review_id=review_id, status=status, question_id=row["question_id"],
+            old_grade5=row["grade5"], old_score=row["score"], new_grade5=new_grade5,
+            comment=comment, chat_id=row["notify_chat_id"],
+        )
 
     def pending_reviews_count(self) -> int:
         return self.conn.execute(

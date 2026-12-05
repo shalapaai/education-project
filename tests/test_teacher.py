@@ -1,18 +1,21 @@
 """D3-2: роли — у преподавателя своё меню и команды, студенту оно недоступно."""
 import asyncio
+import json
 from datetime import datetime
 
 import pytest
 from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from aiogram.methods import SendMessage, SetMyCommands
+from aiogram.methods import EditMessageText, SendMessage, SetMyCommands
 from aiogram.types import CallbackQuery, Chat, Message, Update, User
-from test_bot import QUESTION, FakeSession, detach_routers
+from conftest import FakeClient
+from test_bot import LLM_JSON, QUESTION, FakeSession, detach_routers
 from test_storage import evaluation
 
 import bot.student
 import bot.teacher
+import core.pipeline
 from bot.main import build_dispatcher
 from core.config import Settings
 from storage import Storage
@@ -41,6 +44,11 @@ def env(monkeypatch):
     for module in (bot.teacher, bot.student):
         monkeypatch.setattr(module, "get_settings", lambda: settings)
     detach_routers(monkeypatch)
+    # ответ студента получает флаг: в LLM_JSON грубое заблуждение
+    fake_llm = FakeClient(*[json.dumps(LLM_JSON)] * 5)
+    original = core.pipeline.evaluate
+    monkeypatch.setattr(bot.student, "evaluate",
+                        lambda q, a: original(q, a, client=fake_llm, use_embeddings=False))
     session = FakeSession()
     tg = Bot("42:TEST", session=session, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     db = Storage(":memory:", b"test")
@@ -119,3 +127,76 @@ def test_teacher_can_take_question_as_student(env) -> None:
     run, _ = env
     reqs = run(cb(1, TEACHER, "menu"), cb(2, TEACHER, f"q:{QUESTION.id}"))
     assert "Почему поиск в хеш-таблице" in sent(reqs)[-1].text  # обработал студенческий роутер
+
+
+# ----------------------------------------------------------------- /review (D3-3)
+
+ANSWER = "Хеш-таблица всегда находит элемент за O(1)."
+
+
+def student_answers(run, n: int = 1) -> list:
+    return run(cb(n, STUDENT, f"q:{QUESTION.id}"), msg(n + 1, STUDENT, ANSWER))
+
+
+def cards(requests: list) -> list[str]:
+    return [r.text for r in requests if isinstance(r, (SendMessage, EditMessageText))]
+
+
+def test_changed_grade_with_comment_reaches_student(env) -> None:
+    run, db = env
+    student_card = cards(student_answers(run))[-1]
+    assert "посмотрит преподаватель" in student_card and db.pending_reviews_count() == 1
+
+    review = sent(run(msg(10, TEACHER, "/review")))[-1]
+    assert "На проверке: 1" in review.text and "всегда находит элемент" in review.text
+    assert "грубое заблуждение" in review.text and "оценка 2" in review.text
+    review_id = db.next_review().review_id
+    buttons = [b.callback_data for row in review.reply_markup.inline_keyboard for b in row]
+    assert f"rv:ok:{review_id}" in buttons and f"rv:grade:{review_id}" in buttons
+
+    reqs = run(cb(11, TEACHER, f"rv:grade:{review_id}"), cb(12, TEACHER, f"rv:g:{review_id}:4"),
+               msg(13, TEACHER, "Заблуждение есть, но остальное объяснено верно."))
+    to_student = next(r for r in sent(reqs) if r.chat_id == STUDENT.id)
+    assert "Оценка изменена: <b>2 → 4</b>" in to_student.text
+    assert "остальное объяснено верно" in to_student.text
+    texts = [r.text for r in sent(reqs) if r.chat_id == TEACHER.id]
+    assert any("оценка 2 → 4" in t and "студенту отправлено" in t for t in texts)
+    assert "Очередь пуста" in texts[-1]
+    row = db.conn.execute("SELECT status, new_grade5, comment, notify_chat_id "
+                          "FROM teacher_reviews").fetchone()
+    assert tuple(row) == ("changed", 4, "Заблуждение есть, но остальное объяснено верно.", None)
+
+
+def test_agree_and_skip(env) -> None:
+    run, db = env
+    student_answers(run, 1)
+    student_answers(run, 3)
+    first, second = db.next_review().review_id, db.next_review(1).review_id
+
+    skipped = sent(run(cb(10, TEACHER, f"rv:skip:{first}")))[-1]
+    assert f"#{second}" in skipped.text  # пропуск показывает следующий
+    reqs = run(cb(11, TEACHER, f"rv:ok:{second}"))
+    to_student = next(r for r in sent(reqs) if r.chat_id == STUDENT.id)
+    assert "Оценка 2 из 5 подтверждена" in to_student.text
+    assert f"#{first}" in sent(reqs)[-1].text  # пропущенный вернулся в очередь
+    assert db.pending_reviews_count() == 1
+
+
+def test_grade_without_comment_and_double_resolve(env) -> None:
+    run, db = env
+    student_answers(run)
+    review_id = db.next_review().review_id
+    reqs = run(cb(10, TEACHER, f"rv:g:{review_id}:3"),
+               cb(11, TEACHER, f"rv:nocomment:{review_id}:3"))
+    to_student = next(r for r in sent(reqs) if r.chat_id == STUDENT.id)
+    assert "2 → 3" in to_student.text and "💬" not in to_student.text
+    again = sent(run(cb(12, TEACHER, f"rv:ok:{review_id}")))  # кнопка со старой карточки
+    assert any("уже проверен" in r.text for r in again)
+    assert not any(r.chat_id == STUDENT.id for r in again)
+
+
+def test_teacher_answers_are_not_queued(env) -> None:
+    run, db = env
+    reqs = run(cb(1, TEACHER, f"q:{QUESTION.id}"), msg(2, TEACHER, ANSWER))
+    assert "посмотрит преподаватель" not in cards(reqs)[-1]
+    assert db.pending_reviews_count() == 0

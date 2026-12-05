@@ -3,6 +3,7 @@ from html import escape
 
 from core.formative import MAX_ATTEMPTS, AttemptSummary, criteria_deltas
 from core.models import Evaluation, Question
+from storage import ResolvedReview, ReviewItem
 
 CRITERIA = (
     ("C", "Полнота"),
@@ -49,8 +50,10 @@ def render_evaluation(
     teacher: bool = False,
     attempt: int | None = None,
     previous: AttemptSummary | None = None,
+    sent_to_review: bool = False,
 ) -> str:
-    """Карточка оценки. attempt — номер попытки, previous — итог прошлой (для «было → стало»)."""
+    """Карточка оценки. attempt — номер попытки, previous — итог прошлой (для «было → стало»),
+    sent_to_review — ответ ушёл преподавателю на проверку (D3-3)."""
     header = (f"{VERDICT_ICON[e.verdict]} <b>Оценка {e.grade5} из 5 — {e.verdict} ответ</b> "
               f"<i>(S = {e.score:.0f}/100)</i>")
     lines = [header]
@@ -101,6 +104,10 @@ def render_evaluation(
             lines.append(f"<i>про {about}:</i>\n<blockquote>{escape(_shorten(hint.text))}</blockquote>")
     if e.llm.hint_question:
         lines.append(f"❓ <i>{escape(e.llm.hint_question)}</i>")
+
+    if sent_to_review:
+        lines += ["", ("👩‍🏫 <i>Этот ответ посмотрит преподаватель. Если оценка изменится, "
+                      "я пришлю сообщение.</i>")]
 
     if teacher:
         lines += [
@@ -194,4 +201,60 @@ def render_stats(questions: dict[str, Question], summary: dict[str, dict[str, fl
             f"<b>{escape(q.title)}</b>: студентов {row['students']}, попыток {row['attempts']}, "
             f"средний балл {row['avg_score']:.0f}/100, полных ответов {row['full_share']:.0%}"
         )
+    return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------- проверка (D3-3)
+
+
+def render_review(q: Question, item: ReviewItem) -> str:
+    """Карточка ответа в очереди: ответ, оценка системы и почему она под вопросом."""
+    e = item.evaluation
+    criteria = ", ".join(
+        f"{key} {getattr(e.criteria, key):.2f}" for key, _ in CRITERIA
+        if key != "A" or q.requires_application
+    )
+    lines = [
+        f"📋 <b>На проверке: {item.remaining}</b> · #{item.review_id}",
+        f"<b>{escape(q.title)}</b> · студент {item.user_key[:6]} · попытка {item.attempt_no}",
+        "",
+        f"<blockquote expandable>{escape(_shorten(e.answer, 2500))}</blockquote>",
+        (f"🤖 Система: <b>оценка {e.grade5}</b>, S = {e.score:.0f}, «{e.verdict}»; "
+         f"уверенность {e.llm.confidence:.2f}"),
+        f"Критерии: {criteria}" + (f"; штраф −{e.penalty_m:.2f}" if e.penalty_m else ""),
+    ]
+    if e.c_emb is not None:
+        lines.append(f"Полнота: эмбеддинги {e.c_emb:.2f}, модель {e.llm.criteria.C:.2f}")
+    for icon, title, status in (("✅", "Раскрыто", "covered"), ("🟡", "Частично", "partial"),
+                                ("❌", "Нет", "missing"), ("⛔", "Неверно", "wrong")):
+        if items := _concept_list(q, e, status):
+            lines.append(f"{icon} {title}: {items}")
+    if e.llm.misconceptions:
+        lines += [f"⚠️ «{escape(_shorten(m.quote, 150))}» — {escape(m.explanation)}"
+                  for m in e.llm.misconceptions]
+    if e.llm.note_teacher:
+        lines.append(f"📝 {escape(e.llm.note_teacher)}")
+    lines += ["", f"⚑ <b>Почему на проверке:</b> {escape(item.reasons)}"]
+    text = "\n".join(lines)
+    return text if len(text) < 4000 else text[:3990] + "…"
+
+
+def render_review_done(r: ResolvedReview, q: Question) -> str:
+    """Подтверждение преподавателю."""
+    what = {"agreed": f"оценка {r.old_grade5} подтверждена",
+            "changed": f"оценка {r.old_grade5} → {r.new_grade5}",
+            "commented": f"оценка {r.old_grade5} оставлена, отправлен комментарий"}[r.status]
+    sent = "студенту отправлено" if r.chat_id else "студенту отправить некуда"
+    return f"✅ #{r.review_id} «{escape(q.title)}»: {what}; {sent}."
+
+
+def render_review_for_student(r: ResolvedReview, q: Question) -> str:
+    """Что получает студент после проверки."""
+    lines = [f"👩‍🏫 <b>Преподаватель проверил твой ответ</b> на вопрос «{escape(q.title)}»."]
+    if r.new_grade5 is not None and r.new_grade5 != r.old_grade5:
+        lines.append(f"Оценка изменена: <b>{r.old_grade5} → {r.new_grade5}</b> из 5.")
+    else:
+        lines.append(f"Оценка {r.old_grade5} из 5 подтверждена.")
+    if r.comment:
+        lines += ["", f"💬 {escape(r.comment)}"]
     return "\n".join(lines)

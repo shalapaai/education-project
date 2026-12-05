@@ -4,9 +4,13 @@
 (TEACHER_IDS в .env). Всё, что здесь не обработано, уходит дальше — поэтому
 преподаватель может пройти вопросы и как студент.
 """
+import logging
+
 from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandStart, Filter
 from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     BotCommand,
     BotCommandScopeChat,
@@ -16,12 +20,20 @@ from aiogram.types import (
     Message,
 )
 
-from bot.render import render_rubric, render_stats, render_teacher_menu
+from bot.render import (
+    render_review,
+    render_review_done,
+    render_review_for_student,
+    render_rubric,
+    render_stats,
+    render_teacher_menu,
+)
 from bot.student import questions_keyboard
 from core.config import get_settings
 from core.models import Question
 from storage import Storage
 
+log = logging.getLogger(__name__)
 router = Router(name="teacher")
 
 STUDENT_COMMANDS = [
@@ -124,24 +136,185 @@ async def on_stats(query: CallbackQuery, questions: dict[str, Question], db: Sto
     await query.answer()
 
 
-async def _review(message: Message, db: Storage) -> None:
-    # Разбор очереди — D3-3; пока показываем, сколько ответов ждёт
-    pending = db.pending_reviews_count()
-    text = ("Ответов на проверку нет." if not pending else
-            f"Ответов ждут проверки: <b>{pending}</b>. Разбор очереди с кнопками "
-            "«Согласен / Изменить балл / Комментарий» появится в следующей версии.")
-    await message.answer(text, reply_markup=back_keyboard())
+class ReviewInput(StatesGroup):
+    comment = State()  # ждём комментарий студенту; в данных review_id и grade
+
+
+def review_keyboard(review_id: int) -> InlineKeyboardMarkup:
+    button = InlineKeyboardButton
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [button(text="✅ Согласен", callback_data=f"rv:ok:{review_id}"),
+         button(text="✏️ Изменить оценку", callback_data=f"rv:grade:{review_id}")],
+        [button(text="💬 Комментарий", callback_data=f"rv:comment:{review_id}"),
+         button(text="⏭ Пропустить", callback_data=f"rv:skip:{review_id}")],
+        [button(text="⬅️ Меню преподавателя", callback_data="t:menu")],
+    ])
+
+
+def grade_keyboard(review_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=str(g), callback_data=f"rv:g:{review_id}:{g}")
+         for g in range(1, 6)],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"rv:back:{review_id}")],
+    ])
+
+
+async def show_next_review(
+    message: Message, db: Storage, questions: dict[str, Question], after_id: int = 0
+) -> None:
+    item = db.next_review(after_id)
+    if item is None and after_id:  # пропустили всё до конца — начинаем сначала
+        item = db.next_review()
+    if item is None:
+        await message.answer("✅ Очередь пуста — все ответы проверены.",
+                             reply_markup=back_keyboard())
+        return
+    q = questions.get(item.question_id)
+    if q is None:
+        await message.answer(f"Вопрос {item.question_id} больше не загружен — ответ #"
+                             f"{item.review_id} пропущен.", reply_markup=review_keyboard(
+                                 item.review_id))
+        return
+    await message.answer(render_review(q, item), reply_markup=review_keyboard(item.review_id))
+
+
+async def finish_review(
+    message: Message, bot: Bot, db: Storage, questions: dict[str, Question],
+    reviewer_id: int, review_id: int, grade: int | None, comment: str | None,
+) -> None:
+    """Закрыть заявку, сообщить студенту, показать следующий ответ."""
+    status = "changed" if grade is not None else ("commented" if comment else "agreed")
+    resolved = db.resolve_review(review_id, db.ensure_user(reviewer_id, "teacher"), status,
+                                 new_grade5=grade, comment=comment)
+    if resolved is None:
+        await message.answer("Этот ответ уже проверен.")
+    else:
+        q = questions[resolved.question_id]
+        if resolved.chat_id is not None:
+            try:
+                await bot.send_message(resolved.chat_id, render_review_for_student(resolved, q))
+            except TelegramAPIError:  # студент заблокировал бота и т. п.
+                log.warning("Не удалось отправить итог проверки #%d студенту", review_id)
+        await message.answer(render_review_done(resolved, q))
+    await show_next_review(message, db, questions)
 
 
 @router.message(Command("review"))
-async def on_review_command(message: Message, db: Storage) -> None:
-    await _review(message, db)
+async def on_review_command(
+    message: Message, state: FSMContext, db: Storage, questions: dict[str, Question]
+) -> None:
+    await state.clear()
+    await show_next_review(message, db, questions)
 
 
 @router.callback_query(F.data == "t:review")
-async def on_review(query: CallbackQuery, db: Storage) -> None:
-    await _review(query.message, db)
+async def on_review(
+    query: CallbackQuery, state: FSMContext, db: Storage, questions: dict[str, Question]
+) -> None:
+    await state.clear()
+    await show_next_review(query.message, db, questions)
     await query.answer()
+
+
+def _review_id(data: str) -> int:
+    return int(data.split(":")[2])
+
+
+@router.callback_query(F.data.startswith("rv:ok:"))
+async def on_agree(
+    query: CallbackQuery, state: FSMContext, bot: Bot, db: Storage,
+    questions: dict[str, Question],
+) -> None:
+    await state.clear()
+    await query.message.edit_reply_markup(reply_markup=None)
+    await finish_review(query.message, bot, db, questions, query.from_user.id,
+                        _review_id(query.data), grade=None, comment=None)
+    await query.answer()
+
+
+@router.callback_query(F.data.startswith("rv:skip:"))
+async def on_skip(
+    query: CallbackQuery, state: FSMContext, db: Storage, questions: dict[str, Question]
+) -> None:
+    await state.clear()
+    await query.message.edit_reply_markup(reply_markup=None)
+    await show_next_review(query.message, db, questions, after_id=_review_id(query.data))
+    await query.answer()
+
+
+@router.callback_query(F.data.startswith("rv:grade:"))
+async def on_grade_menu(query: CallbackQuery) -> None:
+    await query.message.edit_reply_markup(reply_markup=grade_keyboard(_review_id(query.data)))
+    await query.answer("Какую оценку поставить?")
+
+
+@router.callback_query(F.data.startswith("rv:back:"))
+async def on_grade_back(query: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    await query.message.edit_reply_markup(reply_markup=review_keyboard(_review_id(query.data)))
+    await query.answer()
+
+
+@router.callback_query(F.data.startswith("rv:g:"))
+async def on_grade(query: CallbackQuery, state: FSMContext) -> None:
+    _, _, review_id, grade = query.data.split(":")
+    await state.set_state(ReviewInput.comment)
+    await state.set_data({"review_id": int(review_id), "grade": int(grade)})
+    await query.message.edit_reply_markup(reply_markup=None)
+    await query.message.answer(
+        f"Оценка <b>{grade}</b>. Напиши комментарий студенту — почему так — или отправь "
+        "без комментария.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+            text="Без комментария", callback_data=f"rv:nocomment:{review_id}:{grade}")]]),
+    )
+    await query.answer()
+
+
+@router.callback_query(F.data.startswith("rv:comment:"))
+async def on_comment_menu(query: CallbackQuery, state: FSMContext) -> None:
+    review_id = _review_id(query.data)
+    await state.set_state(ReviewInput.comment)
+    await state.set_data({"review_id": review_id, "grade": None})
+    await query.message.edit_reply_markup(reply_markup=None)
+    await query.message.answer(
+        "Напиши комментарий студенту — оценка останется прежней.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+            text="⬅️ Отмена", callback_data=f"rv:cancel:{review_id}")]]),
+    )
+    await query.answer()
+
+
+@router.callback_query(F.data.startswith("rv:cancel:"))
+async def on_comment_cancel(
+    query: CallbackQuery, state: FSMContext, db: Storage, questions: dict[str, Question]
+) -> None:
+    await state.clear()
+    await query.message.edit_reply_markup(reply_markup=None)
+    await show_next_review(query.message, db, questions)
+    await query.answer()
+
+
+@router.callback_query(F.data.startswith("rv:nocomment:"))
+async def on_no_comment(
+    query: CallbackQuery, state: FSMContext, bot: Bot, db: Storage,
+    questions: dict[str, Question],
+) -> None:
+    _, _, review_id, grade = query.data.split(":")  # оценка в кнопке: не зависит от FSM
+    await state.clear()
+    await query.message.edit_reply_markup(reply_markup=None)
+    await finish_review(query.message, bot, db, questions, query.from_user.id,
+                        int(review_id), grade=int(grade), comment=None)
+    await query.answer()
+
+
+@router.message(ReviewInput.comment, F.text)
+async def on_comment(
+    message: Message, state: FSMContext, bot: Bot, db: Storage, questions: dict[str, Question]
+) -> None:
+    data = await state.get_data()
+    await state.clear()
+    await finish_review(message, bot, db, questions, message.from_user.id,
+                        data["review_id"], grade=data["grade"], comment=message.text.strip())
 
 
 @router.message(Command("questions"))
