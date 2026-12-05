@@ -5,9 +5,8 @@ import logging
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from aiogram.types import BotCommand
 
-from bot import student
+from bot import student, teacher
 from core.config import get_settings
 from core.models import Question
 from core.questions import load_questions
@@ -19,6 +18,7 @@ log = logging.getLogger(__name__)
 def build_dispatcher(questions: dict[str, Question], db: Storage) -> Dispatcher:
     # questions и db попадают в обработчики аргументами («storage» в aiogram занято FSM)
     dp = Dispatcher(questions=questions, db=db)
+    dp.include_router(teacher.router)  # раньше студенческого: пропускает только преподавателей
     dp.include_router(student.router)
     return dp
 
@@ -33,10 +33,8 @@ async def main() -> None:
         settings.bot_token.get_secret_value(),
         default=DefaultBotProperties(parse_mode=ParseMode.HTML),
     )
-    await bot.set_my_commands([
-        BotCommand(command="start", description="Начать"),
-        BotCommand(command="questions", description="Список вопросов"),
-    ])
+    # Команды для всех; преподаватель получает свой список при /start (bot/teacher.py)
+    await bot.set_my_commands(teacher.STUDENT_COMMANDS)
     try:  # прогрев: иначе первый ответ ждал бы загрузку модели эмбеддингов
         from core.embeddings import get_model
 

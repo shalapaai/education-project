@@ -73,12 +73,10 @@ def user_key(db: Storage, event: Message | CallbackQuery) -> str:
 @router.message(CommandStart())
 async def on_start(message: Message, state: FSMContext, questions: dict[str, Question]) -> None:
     await state.clear()
-    role = " Ты вошёл как <b>преподаватель</b>: под оценкой увидишь служебный блок." \
-        if is_teacher(message) else ""
     await message.answer(
         "Привет! Я проверяю, насколько хорошо понята тема: задаю вопрос, ты отвечаешь "
         "своими словами, а я разбираю ответ по критериям и подсказываю, что доработать."
-        f"{role}\n\nВыбери вопрос:",
+        "\n\nВыбери вопрос:",
         reply_markup=questions_keyboard(questions),
     )
 

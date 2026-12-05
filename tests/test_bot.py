@@ -20,7 +20,7 @@ from aiogram.types import CallbackQuery, Chat, Message, Update, User
 from conftest import FakeClient
 
 import core.pipeline
-from bot import student
+from bot import student, teacher
 from bot.main import build_dispatcher
 from bot.render import bar, render_evaluation
 from core.models import LLMAssessment
@@ -113,6 +113,12 @@ class FakeSession(BaseSession):
         return [r.text for r in self.requests if isinstance(r, (SendMessage, EditMessageText))]
 
 
+def detach_routers(monkeypatch) -> None:
+    """Роутеры — модульные синглтоны, aiogram подключает их только к одному диспетчеру."""
+    for r in (student.router, teacher.router):
+        monkeypatch.setattr(r, "_parent_router", None)
+
+
 USER = User(id=42, is_bot=False, first_name="Студент", username="student")
 CHAT = Chat(id=42, type="private")
 
@@ -137,7 +143,7 @@ def setup(monkeypatch):
         lambda q, a: original(q, a, client=fake_llm, use_embeddings=False),
     )
     # роутер — модульный синглтон, aiogram даёт подключить его только к одному диспетчеру
-    monkeypatch.setattr(student.router, "_parent_router", None)
+    detach_routers(monkeypatch)
     session = FakeSession()
     bot = Bot("42:TEST", session=session, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = build_dispatcher({QUESTION.id: QUESTION}, Storage(":memory:", b"test"))
@@ -211,7 +217,7 @@ def cycle_setup(monkeypatch, *answers: str, db: Storage | None = None):
     original = core.pipeline.evaluate
     monkeypatch.setattr("bot.student.evaluate",
                         lambda q, a: original(q, a, client=fake_llm, use_embeddings=False))
-    monkeypatch.setattr(student.router, "_parent_router", None)
+    detach_routers(monkeypatch)
     session = FakeSession()
     bot = Bot("42:TEST", session=session, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     db = db or Storage(":memory:", b"test")

@@ -142,3 +142,56 @@ def render_reference(q: Question, e: Evaluation, attempt: int) -> str:
                  "сравни со своим и обрати внимание на то, что отмечено выше.")
     return (f"{intro}\n\n📘 <b>Эталонный ответ</b>\n"
             f"<blockquote expandable>{escape(q.reference_answer.strip())}</blockquote>")
+
+
+# --------------------------------------------------------------------------- преподаватель
+
+
+def render_teacher_menu(pending: int, students: int, by_username_id: int | None = None) -> str:
+    lines = [
+        "👩‍🏫 <b>Меню преподавателя</b>",
+        "",
+        f"Студентов отвечало: {students}. Ответов ждут проверки: <b>{pending}</b>.",
+    ]
+    if by_username_id is not None:  # роль определена по нику — его можно сменить или занять
+        lines += ["", (f"ℹ️ Ты узнан по нику. Надёжнее указать в TEACHER_IDS числовой ID: "
+                      f"<code>{by_username_id}</code>")]
+    return "\n".join(lines)
+
+
+def render_rubric(q: Question) -> str:
+    """Карточка вопроса для преподавателя: всё, по чему система оценивает ответ."""
+    names = {c.id: c.name for c in q.concepts}
+    lines = [
+        f"<b>{escape(q.title)}</b> · {escape(q.topic)} · уровень «{escape(q.bloom_target)}»",
+        "",
+        escape(q.question.strip()),
+        "",
+        "<b>Понятия:</b>",
+        *(f"• <b>{escape(c.name)}</b> — {escape(c.description)}" for c in q.concepts),
+    ]
+    if q.relations:
+        lines += ["", "<b>Связи:</b>", *(
+            f"• {escape(names[r.source])} → <i>{escape(r.label)}</i> → {escape(names[r.target])}"
+            for r in q.relations)]
+    if q.misconceptions:
+        lines += ["", "<b>Типичные заблуждения</b> (тяжесть):", *(
+            f"• {escape(m.text)} ({m.severity:.1f})" for m in q.misconceptions)]
+    lines += ["", "📘 <b>Эталон</b>",
+              f"<blockquote expandable>{escape(q.reference_answer.strip())}</blockquote>"]
+    return "\n".join(lines)
+
+
+def render_stats(questions: dict[str, Question], summary: dict[str, dict[str, float]]) -> str:
+    if not summary:
+        return "📊 Пока нет ответов студентов."
+    lines = ["📊 <b>Сводка по вопросам</b> (только ответы студентов)", ""]
+    for qid, q in questions.items():
+        if (row := summary.get(qid)) is None:
+            lines.append(f"<b>{escape(q.title)}</b>: ответов нет")
+            continue
+        lines.append(
+            f"<b>{escape(q.title)}</b>: студентов {row['students']}, попыток {row['attempts']}, "
+            f"средний балл {row['avg_score']:.0f}/100, полных ответов {row['full_share']:.0%}"
+        )
+    return "\n".join(lines)

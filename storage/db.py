@@ -187,6 +187,25 @@ class Storage:
                 ).lastrowid
         return SavedAttempt(attempt_id, attempt_no, review_id)
 
+    def question_summary(self) -> dict[str, dict[str, float]]:
+        """Сводка по вопросам — только ответы студентов (попытки преподавателя не считаем)."""
+        rows = self.conn.execute(
+            "SELECT a.question_id, COUNT(DISTINCT a.user_key) AS students, "
+            "COUNT(*) AS attempts, AVG(e.score) AS avg_score, "
+            "AVG(e.verdict = 'полный') AS full_share "
+            "FROM attempts a JOIN evaluations e ON e.attempt_id = a.id "
+            "JOIN users u ON u.user_key = a.user_key WHERE u.role = 'student' "
+            "GROUP BY a.question_id"
+        ).fetchall()
+        return {r["question_id"]: dict(r) for r in rows}
+
+    def students_count(self) -> int:
+        """Студенты, у которых есть хотя бы одна оценённая попытка."""
+        return self.conn.execute(
+            "SELECT COUNT(DISTINCT a.user_key) FROM attempts a "
+            "JOIN users u ON u.user_key = a.user_key WHERE u.role = 'student'"
+        ).fetchone()[0]
+
     def pending_reviews_count(self) -> int:
         return self.conn.execute(
             "SELECT COUNT(*) FROM teacher_reviews WHERE status = 'pending'"
