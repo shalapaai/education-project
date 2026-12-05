@@ -20,6 +20,8 @@ pip install -e ".[dev,embeddings]" # зависимости
 python scripts/check_deepseek.py   # проверка ключа, баланса и JSON-режима DeepSeek
 python scripts/try_assess.py       # прогон оценщика на data/samples/answers.yaml (тратит токены)
 python scripts/tune_threshold.py   # подбор порога близости эмбеддингов (LLM кешируется)
+python eval/generate.py generate   # синтетические ответы → data/dataset/answers.csv (кеш)
+python eval/generate.py labeling   # таблица для слепой разметки (docs/DATASET.md)
 python -m bot.main                 # запуск бота
 pytest                             # тесты
 ruff check .                       # линтер
@@ -49,5 +51,7 @@ ruff check .                       # линтер
   кеша; если зависает скачивание — `HF_HUB_DISABLE_XET=1`.
 - Агент **не размечает** датасет и не выставляет экспертные оценки — иначе валидация
   сравнивает LLM с LLM. Эталоны и рубрики пишет/проверяет человек.
+- Реальные ответы студентов и разметка по ним — только в `data/dataset/private/`
+  (в `.gitignore`), не в публичный репозиторий.
 - Каждый вызов LLM стоит денег: в скриптах оценки датасета кешировать ответы на диск
   (`eval/cache/`).
