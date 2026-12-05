@@ -13,6 +13,7 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import FancyArrowPatch, Patch
 
 from core.models import Criteria, Evaluation, LLMAssessment, Question, RelationStatus
+from core.scoring import scored_criteria
 
 CRITERIA_NAMES = {
     "C": "Полнота",
@@ -55,11 +56,6 @@ def _png(fig: Figure) -> bytes:
     return buf.getvalue()
 
 
-def criteria_keys(question: Question) -> list[str]:
-    """Применение показываем, только если вопрос его требует (как и в формуле S)."""
-    return [k for k in CRITERIA_NAMES if k != "A" or question.requires_application]
-
-
 def radar_png(
     question: Question,
     criteria: Criteria,
@@ -67,7 +63,7 @@ def radar_png(
     title: str = "",
 ) -> bytes:
     """Радар-профиль ответа. previous — профиль прошлой попытки (для «было → стало»)."""
-    keys = criteria_keys(question)
+    keys = scored_criteria(question)  # «применение» — только если требуется, как в S
     angles = [2 * math.pi * i / len(keys) for i in range(len(keys))]
     closed = [*angles, angles[0]]
 
@@ -79,7 +75,7 @@ def radar_png(
     ax.set_yticks([0.25, 0.5, 0.75, 1.0], labels=["", "0.5", "", "1"], fontsize=8,
                   color="#777777")
     ax.set_xticks(angles, labels=[CRITERIA_NAMES[k] for k in keys], fontsize=11)
-    ax.tick_params(axis="x", pad=12)
+    ax.tick_params(axis="x", pad=20)  # подписи осей не наезжают на значение 1.00
     ax.spines["polar"].set_color("#cccccc")
     ax.grid(color="#dddddd")
 
@@ -173,7 +169,9 @@ def concept_graph_png(question: Question, llm: LLMAssessment, title: str = "") -
 def render_images(
     question: Question, evaluation: Evaluation, previous: Criteria | None = None
 ) -> list[bytes]:
-    """Обе картинки для карточки результата: [радар, граф понятий]."""
+    """Обе картинки для карточки результата: [радар, граф понятий].
+
+    previous — критерии прошлой попытки: на радаре будет «было → стало»."""
     return [
         radar_png(question, evaluation.criteria, previous=previous,
                   title=f"Профиль ответа: {evaluation.score:.0f}/100"),

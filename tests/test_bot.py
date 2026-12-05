@@ -171,14 +171,16 @@ def test_full_student_flow(setup) -> None:
     assert any(isinstance(r, DeleteMessage) for r in session.requests)
     last = session.requests[-1]
     assert isinstance(last, SendMessage) and last.text == card
-    assert last.reply_markup.inline_keyboard[0][0].callback_data == "q:hash_table"
+    assert "Попытка 1 из 3" in card and "Эталонный ответ" not in card  # эталон — не сразу
+    retry = last.reply_markup.inline_keyboard[0][0]
+    assert retry.callback_data == "retry" and "Попытка 2 из 3" in retry.text
     assert any(isinstance(r, AnswerCallbackQuery) for r in session.requests)
 
 
 def test_card_without_images_when_drawing_fails(setup, monkeypatch) -> None:
     bot, dp, session, _ = setup
 
-    def broken(q, e):
+    def broken(q, e, previous=None):
         raise ValueError("не нарисовалось")
 
     monkeypatch.setattr("bot.student.render_images", broken)
@@ -191,4 +193,76 @@ def test_card_without_images_when_drawing_fails(setup, monkeypatch) -> None:
     assert not any(isinstance(r, SendMediaGroup) for r in session.requests)
     last_edit = [r for r in session.requests if isinstance(r, EditMessageText)][-1]
     assert "Оценка 2 из 5" in last_edit.text
-    assert last_edit.reply_markup.inline_keyboard[0][0].callback_data == "q:hash_table"
+    assert last_edit.reply_markup.inline_keyboard[0][0].callback_data == "retry"
+
+
+# ----------------------------------------------------------------- формирующий цикл (D2-6)
+
+
+def llm_answer(c: float, verdict_hint: str = "") -> str:
+    data = {**LLM_JSON, "misconceptions": [], "hint_question": verdict_hint,
+            "criteria": {"C": c, "R": c, "L": c, "D": c, "A": 0}}
+    return json.dumps(data)
+
+
+def cycle_setup(monkeypatch, *answers: str):
+    fake_llm = FakeClient(*answers)
+    original = core.pipeline.evaluate
+    monkeypatch.setattr("bot.student.evaluate",
+                        lambda q, a: original(q, a, client=fake_llm, use_embeddings=False))
+    monkeypatch.setattr(student.router, "_parent_router", None)
+    session = FakeSession()
+    bot = Bot("42:TEST", session=session, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    return bot, build_dispatcher({QUESTION.id: QUESTION}), session, fake_llm
+
+
+def test_three_attempts_show_progress_then_reference(monkeypatch) -> None:
+    bot, dp, session, fake_llm = cycle_setup(
+        monkeypatch, llm_answer(0.2, "Что такое коллизия?"), llm_answer(0.4), llm_answer(0.6))
+    answer = "Хеш-функция считает индекс ячейки."
+
+    async def scenario():
+        await dp.feed_update(bot, cb_update(1, f"q:{QUESTION.id}"))
+        await dp.feed_update(bot, msg_update(2, answer))
+        await dp.feed_update(bot, cb_update(3, "retry"))
+        await dp.feed_update(bot, msg_update(4, answer))
+        await dp.feed_update(bot, cb_update(5, "retry"))
+        await dp.feed_update(bot, msg_update(6, answer))
+        await dp.feed_update(bot, cb_update(7, "retry"))  # попыток больше нет
+
+    asyncio.run(scenario())
+    texts = session.texts()
+    assert len(fake_llm.calls) == 3
+    retry_prompt = next(t for t in texts if "Попытка 2 из 3." in t)
+    assert "Что такое коллизия?" in retry_prompt  # наводящий вопрос прошлой попытки
+    cards = [t for t in texts if t.startswith(("🔴", "🟡", "🟢"))]
+    assert len(cards) == 3
+    assert "Было → стало" not in cards[0]
+    assert "Было → стало: <b>20 → 40</b> (+20)" in cards[1] and "▲+0.20" in cards[1]
+    assert "Попытка 3 из 3" in cards[2] and "40 → 60" in cards[2]
+    assert all("Эталонный ответ" not in t for t in texts[:-1])
+    assert "Эталонный ответ" in texts[-1] and "Попытки закончились" in texts[-1]
+    restart = session.requests[-2].reply_markup.inline_keyboard[0][0]  # под эталоном
+    assert restart.callback_data == f"q:{QUESTION.id}"
+    alert = session.requests[-1]
+    assert isinstance(alert, AnswerCallbackQuery) and "закончились" in alert.text
+    albums = [r for r in session.requests if isinstance(r, SendMediaGroup)]
+    assert len(albums) == 3
+
+
+def test_full_answer_ends_cycle_early(monkeypatch) -> None:
+    bot, dp, session, _ = cycle_setup(monkeypatch, llm_answer(1.0))
+
+    async def scenario():
+        await dp.feed_update(bot, cb_update(1, f"q:{QUESTION.id}"))
+        await dp.feed_update(bot, msg_update(2, "Полный и верный ответ про хеш-таблицу."))
+
+    asyncio.run(scenario())
+    last = session.texts()[-1]
+    assert "Ответ полный" in last and "Эталонный ответ" in last
+
+
+def test_retry_after_restart_asks_to_pick(monkeypatch) -> None:
+    bot, dp, session, fake_llm = cycle_setup(monkeypatch)
+    asyncio.run(dp.feed_update(bot, cb_update(1, "retry")))  # истории нет
+    assert "Выбери вопрос" in session.texts()[-1] and not fake_llm.calls

@@ -59,6 +59,12 @@ def hybrid_completeness(c_llm: float, c_emb: float | None) -> float:
     return round(HYBRID_EMB_WEIGHT * c_emb + (1 - HYBRID_EMB_WEIGHT) * c_llm, 4)
 
 
+def scored_criteria(question: Question) -> list[str]:
+    """Критерии, которые входят в S: «применение» — только если вопрос его требует."""
+    keys = ["C", "R", "L", "D"]
+    return [*keys, "A"] if question.requires_application else keys
+
+
 def integral_score(question: Question, criteria: Criteria, m: float) -> float:
     """S в шкале 0–100."""
     w = question.weights

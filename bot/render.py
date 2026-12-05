@@ -1,6 +1,7 @@
 """Тексты бота (HTML-разметка Telegram). Всё, что пришло от студента или модели, экранируется."""
 from html import escape
 
+from core.formative import MAX_ATTEMPTS, AttemptSummary, criteria_deltas
 from core.models import Evaluation, Question
 
 CRITERIA = (
@@ -36,20 +37,43 @@ def _concept_list(q: Question, e: Evaluation, status: str) -> str:
                      if e.llm.concept_status(c.id) == status)
 
 
-def render_evaluation(q: Question, e: Evaluation, teacher: bool = False) -> str:
-    lines = [
-        (f"{VERDICT_ICON[e.verdict]} <b>Оценка {e.grade5} из 5 — {e.verdict} ответ</b> "
-         f"<i>(S = {e.score:.0f}/100)</i>"),
-        "",
-    ]
+def _delta(d: float) -> str:
+    if abs(d) < 0.005:
+        return "  ="
+    return f"{'▲' if d > 0 else '▼'}{d:+.2f}"
 
+
+def render_evaluation(
+    q: Question,
+    e: Evaluation,
+    teacher: bool = False,
+    attempt: int | None = None,
+    previous: AttemptSummary | None = None,
+) -> str:
+    """Карточка оценки. attempt — номер попытки, previous — итог прошлой (для «было → стало»)."""
+    header = (f"{VERDICT_ICON[e.verdict]} <b>Оценка {e.grade5} из 5 — {e.verdict} ответ</b> "
+              f"<i>(S = {e.score:.0f}/100)</i>")
+    lines = [header]
+    if attempt is not None:
+        lines.append(f"<i>Попытка {attempt} из {MAX_ATTEMPTS}</i>")
+    if previous is not None:
+        diff = e.score - previous.score
+        trend = "📈" if diff > 0 else ("📉" if diff < 0 else "➖")
+        lines.append(f"{trend} Было → стало: <b>{previous.score:.0f} → {e.score:.0f}</b> "
+                     f"({diff:+.0f}), оценка {previous.grade5} → {e.grade5}")
+    lines.append("")
+
+    deltas = criteria_deltas(q, previous.criteria, e.criteria) if previous else {}
     rows = []
     for key, name in CRITERIA:
         if key == "A" and not q.requires_application:
             rows.append(f"{name:<13} — не требуется")
             continue
         v = getattr(e.criteria, key)
-        rows.append(f"{name:<13} {bar(v)} {v:.2f}")
+        row = f"{name:<13} {bar(v)} {v:.2f}"
+        if key in deltas:
+            row += f" {_delta(deltas[key])}"
+        rows.append(row)
     if e.penalty_m:
         rows.append(f"{'Штраф':<13} −{e.penalty_m:.2f} за заблуждения")
     lines += ["<pre>" + escape("\n".join(rows)) + "</pre>", ""]
@@ -93,3 +117,28 @@ def render_evaluation(q: Question, e: Evaluation, teacher: bool = False) -> str:
         if e.needs_review:
             lines.append("⚑ Нужна проверка: " + escape("; ".join(e.review_reasons)))
     return "\n".join(lines)
+
+
+def render_retry(q: Question, attempt: int, hint: str = "") -> str:
+    """Приглашение к следующей попытке (attempt — её номер)."""
+    lines = [
+        (f"✍️ <b>Попытка {attempt} из {MAX_ATTEMPTS}.</b> Напиши ответ целиком заново — "
+         "с учётом разбора. Оценю его с нуля и покажу, что изменилось."),
+        "",
+        f"<b>{escape(q.title)}</b>",
+        escape(q.question.strip()),
+    ]
+    if hint:
+        lines += ["", f"❓ Подсказка: <i>{escape(hint)}</i>"]
+    return "\n".join(lines)
+
+
+def render_reference(q: Question, e: Evaluation, attempt: int) -> str:
+    """Эталон — только когда цикл закончен (D2-6)."""
+    if e.verdict == "полный":
+        intro = "🎉 Ответ полный! Сравни его с эталоном — может, найдёшь, что сказать короче."
+    else:
+        intro = (f"Попытки закончились ({attempt} из {MAX_ATTEMPTS}). Вот эталонный ответ — "
+                 "сравни со своим и обрати внимание на то, что отмечено выше.")
+    return (f"{intro}\n\n📘 <b>Эталонный ответ</b>\n"
+            f"<blockquote expandable>{escape(q.reference_answer.strip())}</blockquote>")

@@ -3,10 +3,9 @@ from pathlib import Path
 
 from core.models import Criteria, LLMAssessment
 from core.questions import load_question
-from core.scoring import build_evaluation
+from core.scoring import build_evaluation, scored_criteria
 from core.visual import (
     concept_graph_png,
-    criteria_keys,
     radar_png,
     relation_status,
     render_images,
@@ -26,8 +25,8 @@ LLM = LLMAssessment(
 
 
 def test_application_axis_only_when_required() -> None:
-    assert criteria_keys(QUESTION) == ["C", "R", "L", "D"]
-    assert criteria_keys(APPLIED) == ["C", "R", "L", "D", "A"]
+    assert scored_criteria(QUESTION) == ["C", "R", "L", "D"]
+    assert scored_criteria(APPLIED) == ["C", "R", "L", "D", "A"]
 
 
 def test_radar_is_png() -> None:

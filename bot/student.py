@@ -1,4 +1,8 @@
-"""Сценарий студента: выбрать вопрос → ответить → получить картинки и карточку оценки."""
+"""Сценарий студента: выбрать вопрос → ответить → картинки и карточка оценки.
+
+Формирующий цикл (D2-6): до MAX_ATTEMPTS попыток на вопрос. В данных FSM лежат
+question_id, attempt (сколько попыток сделано) и previous (итог прошлой попытки).
+"""
 import asyncio
 import logging
 
@@ -18,10 +22,11 @@ from aiogram.types import (
 from aiogram.utils.chat_action import ChatActionSender
 from openai import OpenAIError
 
-from bot.render import render_evaluation, render_question
+from bot.render import render_evaluation, render_question, render_reference, render_retry
 from core.config import get_settings
+from core.formative import MAX_ATTEMPTS, AttemptSummary, is_final
 from core.llm import AnswerError, LLMError
-from core.models import Evaluation, Question
+from core.models import Criteria, Evaluation, Question
 from core.pipeline import evaluate
 from core.visual import render_images
 
@@ -41,10 +46,15 @@ def questions_keyboard(questions: dict[str, Question]) -> InlineKeyboardMarkup:
     ])
 
 
-def after_result_keyboard(question_id: str) -> InlineKeyboardMarkup:
+def after_result_keyboard(question_id: str, next_attempt: int | None) -> InlineKeyboardMarkup:
+    """next_attempt — номер следующей попытки; None — цикл закончен."""
+    if next_attempt is None:
+        first = InlineKeyboardButton(text="🔁 Начать вопрос заново", callback_data=f"q:{question_id}")
+    else:
+        first = InlineKeyboardButton(
+            text=f"✍️ Попытка {next_attempt} из {MAX_ATTEMPTS}", callback_data="retry")
     return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="🔁 Ответить ещё раз", callback_data=f"q:{question_id}"),
-        InlineKeyboardButton(text="📚 Другой вопрос", callback_data="menu"),
+        first, InlineKeyboardButton(text="📚 Другой вопрос", callback_data="menu"),
     ]])
 
 
@@ -89,8 +99,30 @@ async def on_pick(query: CallbackQuery, state: FSMContext, questions: dict[str, 
         await query.answer("Этого вопроса больше нет", show_alert=True)
         return
     await state.set_state(Answering.waiting)
-    await state.update_data(question_id=q.id)
+    await state.set_data({"question_id": q.id, "attempt": 0, "previous": None})
     await query.message.answer(render_question(q))
+    await query.answer()
+
+
+@router.callback_query(F.data == "retry")
+async def on_retry(query: CallbackQuery, state: FSMContext, questions: dict[str, Question]) -> None:
+    if await state.get_state() == Answering.evaluating.state:
+        await query.answer("Ещё проверяю предыдущий ответ…")
+        return
+    data = await state.get_data()
+    q = questions.get(data.get("question_id", ""))
+    if q is None or not data.get("previous"):  # бот перезапускался — история потеряна
+        await query.message.answer("Не помню, на чём мы остановились. Выбери вопрос:",
+                                   reply_markup=questions_keyboard(questions))
+        await query.answer()
+        return
+    attempt = data["attempt"] + 1
+    if attempt > MAX_ATTEMPTS:
+        await query.answer("Попытки по этому вопросу закончились", show_alert=True)
+        return
+    await state.set_state(Answering.waiting)
+    hint = data["previous"].get("hint_question", "")
+    await query.message.answer(render_retry(q, attempt, hint))
     await query.answer()
 
 
@@ -103,7 +135,10 @@ async def on_busy(message: Message) -> None:
 async def on_answer(
     message: Message, state: FSMContext, bot: Bot, questions: dict[str, Question]
 ) -> None:
-    q = questions[(await state.get_data())["question_id"]]
+    data = await state.get_data()
+    q = questions[data["question_id"]]
+    attempt = data.get("attempt", 0) + 1
+    previous = AttemptSummary.model_validate(data["previous"]) if data.get("previous") else None
     await state.set_state(Answering.evaluating)
     status = await message.answer("⏳ Анализирую ответ… обычно это 5–15 секунд.")
     try:
@@ -121,22 +156,35 @@ async def on_answer(
             "Отправь ответ ещё раз через минуту."
         )
         return
-    await state.set_state(None)  # данные (question_id) сохраняются для «Ответить ещё раз»
-    log.info("%s: S=%.1f, %s", q.id, e.score, e.verdict)
-    card = render_evaluation(q, e, teacher=is_teacher(message))
-    keyboard = after_result_keyboard(q.id)
-    if await send_images(message, q, e):
-        # картинки выше, карточка с кнопками — последним сообщением
-        await status.delete()
-        await message.answer(card, reply_markup=keyboard)
+    # Попытка засчитана только сейчас: короткий ответ и сбой модели попытку не тратят
+    final = is_final(attempt, e)
+    await state.set_state(None)  # данные сохраняются для следующей попытки
+    await state.update_data(attempt=attempt, previous=AttemptSummary.of(e).model_dump())
+    log.info("%s: попытка %d, S=%.1f, %s", q.id, attempt, e.score, e.verdict)
+
+    card = render_evaluation(q, e, teacher=is_teacher(message), attempt=attempt,
+                             previous=previous)
+    keyboard = after_result_keyboard(q.id, None if final else attempt + 1)
+    if final:  # эталон отдельным сообщением, кнопки — под ним, в самом низу
+        card_keyboard, reference = None, render_reference(q, e, attempt)
     else:
-        await status.edit_text(card, reply_markup=keyboard)
+        card_keyboard, reference = keyboard, None
+    if await send_images(message, q, e, previous.criteria if previous else None):
+        # картинки выше, карточка — после них
+        await status.delete()
+        await message.answer(card, reply_markup=card_keyboard)
+    else:
+        await status.edit_text(card, reply_markup=card_keyboard)
+    if reference:
+        await message.answer(reference, reply_markup=keyboard)
 
 
-async def send_images(message: Message, q: Question, e: Evaluation) -> bool:
-    """Радар и граф понятий альбомом. Без картинок карточка всё равно придёт."""
+async def send_images(
+    message: Message, q: Question, e: Evaluation, previous: Criteria | None = None
+) -> bool:
+    """Радар (с прошлой попыткой) и граф понятий альбомом. Без них карточка всё равно придёт."""
     try:
-        radar, graph = await asyncio.to_thread(render_images, q, e)
+        radar, graph = await asyncio.to_thread(render_images, q, e, previous)
         await message.answer_media_group([
             InputMediaPhoto(media=BufferedInputFile(radar, "profile.png")),
             InputMediaPhoto(media=BufferedInputFile(graph, "concepts.png")),
