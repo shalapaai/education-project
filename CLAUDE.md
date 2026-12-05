@@ -24,6 +24,7 @@ python eval/generate.py generate   # синтетические ответы →
 python eval/generate.py labeling   # таблица для слепой разметки (docs/DATASET.md)
 python -m eval.run_eval            # прогон датасета → eval/results/results.csv (кеш запросов)
 python -m eval.baselines           # 5 бейзлайнов → eval/results/baselines.csv (без LLM)
+python -m eval.metrics             # метод × метрика по разметке data/dataset/private/labels_*.csv
 python -m bot.main                 # запуск бота
 pytest                             # тесты
 ruff check .                       # линтер
