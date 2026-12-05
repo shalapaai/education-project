@@ -15,6 +15,7 @@ from aiogram.methods import (
     EditMessageText,
     SendMediaGroup,
     SendMessage,
+    SendPhoto,
 )
 from aiogram.types import CallbackQuery, Chat, Message, Update, User
 from conftest import FakeClient
@@ -97,6 +98,9 @@ class FakeSession(BaseSession):
                 message_id=len(self.requests), date=datetime.now(),
                 chat=Chat(id=chat_id, type="private"), text=method.text,
             ).as_(bot)
+        if isinstance(method, SendPhoto):
+            return Message(message_id=len(self.requests), date=datetime.now(),
+                           chat=Chat(id=method.chat_id, type="private")).as_(bot)
         if isinstance(method, SendMediaGroup):
             return [Message(message_id=100 + i, date=datetime.now(),
                             chat=Chat(id=method.chat_id, type="private")).as_(bot)

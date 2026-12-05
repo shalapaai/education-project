@@ -1,6 +1,7 @@
 """Тексты бота (HTML-разметка Telegram). Всё, что пришло от студента или модели, экранируется."""
 from html import escape
 
+from core.analytics import QuestionStats
 from core.formative import MAX_ATTEMPTS, AttemptSummary, criteria_deltas
 from core.models import Evaluation, Question
 from storage import ResolvedReview, ReviewItem
@@ -257,4 +258,33 @@ def render_review_for_student(r: ResolvedReview, q: Question) -> str:
         lines.append(f"Оценка {r.old_grade5} из 5 подтверждена.")
     if r.comment:
         lines += ["", f"💬 {escape(r.comment)}"]
+    return "\n".join(lines)
+
+
+def render_question_stats(q: Question, st: QuestionStats) -> str:
+    """Подробная сводка по вопросу (D3-4)."""
+    trend = st.mean_last_score - st.mean_first_score
+    lines = [
+        f"📊 <b>{escape(q.title)}</b>",
+        f"Студентов: {st.students}, попыток: {st.attempts}.",
+        (f"Средний балл: первая попытка <b>{st.mean_first_score:.0f}</b> → последняя "
+         f"<b>{st.mean_last_score:.0f}</b> ({trend:+.0f})"),
+        "",
+        "<b>Критерии</b> (по последней попытке):",
+        "<pre>" + escape("\n".join(
+            f"{name:<13} {bar(st.mean_criteria[key])} {st.mean_criteria[key]:.2f}"
+            for key, name in CRITERIA if key in st.mean_criteria)) + "</pre>",
+    ]
+    if st.gaps:
+        lines += ["", "<b>Чаще всего не раскрыто:</b>"]
+        for g in st.gaps[:5]:
+            detail = ", ".join(f"{label} {n}" for label, n in (
+                ("пропущено", g.missing), ("неверно", g.wrong), ("частично", g.partial)) if n)
+            lines.append(f"• {escape(g.name)} — {g.total} из {st.students} ({detail})")
+    else:
+        lines += ["", "✅ Все понятия раскрыты у всех студентов."]
+    if st.misconceptions:
+        lines += ["", "<b>Заблуждения</b> (за все попытки):"]
+        lines += [f"• {escape(_shorten(m.text, 160))} — у {m.students} из {st.students}"
+                  for m in st.misconceptions[:5]]
     return "\n".join(lines)

@@ -240,6 +240,20 @@ class Storage:
         ).fetchall()
         return {r["question_id"]: dict(r) for r in rows}
 
+    def student_histories(self, question_id: str) -> dict[str, list[Evaluation]]:
+        """Все попытки каждого студента по вопросу, по порядку (для сводки D3-4)."""
+        rows = self.conn.execute(
+            "SELECT a.user_key, e.data FROM attempts a "
+            "JOIN evaluations e ON e.attempt_id = a.id "
+            "JOIN users u ON u.user_key = a.user_key "
+            "WHERE a.question_id = ? AND u.role = 'student' ORDER BY a.id",
+            (question_id,),
+        ).fetchall()
+        result: dict[str, list[Evaluation]] = {}
+        for r in rows:
+            result.setdefault(r["user_key"], []).append(Evaluation.model_validate_json(r["data"]))
+        return result
+
     def students_count(self) -> int:
         """Студенты, у которых есть хотя бы одна оценённая попытка."""
         return self.conn.execute(

@@ -7,7 +7,7 @@ import pytest
 from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from aiogram.methods import EditMessageText, SendMessage, SetMyCommands
+from aiogram.methods import EditMessageText, SendMessage, SendPhoto, SetMyCommands
 from aiogram.types import CallbackQuery, Chat, Message, Update, User
 from conftest import FakeClient
 from test_bot import LLM_JSON, QUESTION, FakeSession, detach_routers
@@ -200,3 +200,31 @@ def test_teacher_answers_are_not_queued(env) -> None:
     reqs = run(cb(1, TEACHER, f"q:{QUESTION.id}"), msg(2, TEACHER, ANSWER))
     assert "посмотрит преподаватель" not in cards(reqs)[-1]
     assert db.pending_reviews_count() == 0
+
+
+# ----------------------------------------------------------------- /stats (D3-4)
+
+
+def test_question_stats_with_heatmap(env) -> None:
+    run, _ = env
+    student_answers(run, 1)
+    student_answers(run, 3)  # второй цикл того же студента
+    overview = sent(run(msg(10, TEACHER, "/stats")))[-1]
+    buttons = [b.callback_data for row in overview.reply_markup.inline_keyboard for b in row]
+    assert "t:st:hash_table" in buttons
+
+    reqs = run(cb(11, TEACHER, "t:st:hash_table"))
+    photo = next(r for r in reqs if isinstance(r, SendPhoto))
+    assert photo.chat_id == TEACHER.id
+    text = sent(reqs)[-1].text
+    assert "Студентов: 1, попыток: 2." in text and "первая попытка" in text
+    assert "Чаще всего не раскрыто" in text and "худший случай" in text
+    assert "Заблуждения" in text and "у 1 из 1" in text
+
+
+def test_question_stats_without_answers(env) -> None:
+    run, _ = env
+    reqs = run(cb(1, TEACHER, "t:st:hash_table"))
+    assert not any(isinstance(r, SendPhoto) for r in reqs)
+    alert = reqs[-1]
+    assert "ещё нет ответов" in alert.text

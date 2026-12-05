@@ -4,6 +4,7 @@
 (TEACHER_IDS в .env). Всё, что здесь не обработано, уходит дальше — поэтому
 преподаватель может пройти вопросы и как студент.
 """
+import asyncio
 import logging
 
 from aiogram import Bot, F, Router
@@ -14,6 +15,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     BotCommand,
     BotCommandScopeChat,
+    BufferedInputFile,
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -21,6 +23,7 @@ from aiogram.types import (
 )
 
 from bot.render import (
+    render_question_stats,
     render_review,
     render_review_done,
     render_review_for_student,
@@ -29,8 +32,10 @@ from bot.render import (
     render_teacher_menu,
 )
 from bot.student import questions_keyboard
+from core.analytics import question_stats
 from core.config import get_settings
 from core.models import Question
+from core.visual import heatmap_png
 from storage import Storage
 
 log = logging.getLogger(__name__)
@@ -121,8 +126,15 @@ async def on_rubric(query: CallbackQuery, questions: dict[str, Question]) -> Non
 
 
 async def _stats(message: Message, questions: dict[str, Question], db: Storage) -> None:
-    await message.answer(render_stats(questions, db.question_summary()),
-                         reply_markup=back_keyboard())
+    summary = db.question_summary()
+    buttons = [[InlineKeyboardButton(text=f"📊 {q.title}", callback_data=f"t:st:{q.id}")]
+               for q in questions.values() if q.id in summary]
+    await message.answer(
+        render_stats(questions, summary)
+        + ("\n\nПодробнее — кнопкой: пробелы, заблуждения, карта «студент × понятие»."
+           if buttons else ""),
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons + back_keyboard().inline_keyboard),
+    )
 
 
 @router.message(Command("stats"))
@@ -134,6 +146,27 @@ async def on_stats_command(message: Message, questions: dict[str, Question], db:
 async def on_stats(query: CallbackQuery, questions: dict[str, Question], db: Storage) -> None:
     await _stats(query.message, questions, db)
     await query.answer()
+
+
+@router.callback_query(F.data.startswith("t:st:"))
+async def on_question_stats(
+    query: CallbackQuery, questions: dict[str, Question], db: Storage
+) -> None:
+    q = questions.get(query.data.removeprefix("t:st:"))
+    st = question_stats(q, db.student_histories(q.id)) if q else None
+    if st is None:
+        await query.answer("По этому вопросу ещё нет ответов студентов", show_alert=True)
+        return
+    await query.answer()
+    try:
+        heatmap = await asyncio.to_thread(heatmap_png, q, st.matrix,
+                                          f"{q.title}: кто что раскрыл (последняя попытка)")
+        await query.message.answer_photo(BufferedInputFile(heatmap, f"{q.id}_heatmap.png"))
+    except (TelegramAPIError, ValueError, OSError, RuntimeError):
+        log.exception("Не удалось отправить тепловую карту по %s", q.id)
+    await query.message.answer(render_question_stats(q, st), reply_markup=InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="⬅️ Ко всем вопросам",
+                                               callback_data="t:stats")]]))
 
 
 class ReviewInput(StatesGroup):

@@ -8,11 +8,19 @@ import io
 import math
 import textwrap
 
+from matplotlib.colors import ListedColormap
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.patches import FancyArrowPatch, Patch
 
-from core.models import Criteria, Evaluation, LLMAssessment, Question, RelationStatus
+from core.models import (
+    ConceptStatus,
+    Criteria,
+    Evaluation,
+    LLMAssessment,
+    Question,
+    RelationStatus,
+)
 from core.scoring import scored_criteria
 
 CRITERIA_NAMES = {
@@ -102,7 +110,7 @@ def radar_png(
 
 
 def _wrap(text: str, width: int = 16) -> str:
-    return "\n".join(textwrap.wrap(text, width)) or text
+    return "\n".join(textwrap.wrap(text, width, break_long_words=False)) or text
 
 
 def relation_status(llm: LLMAssessment, index: int) -> RelationStatus:
@@ -163,6 +171,45 @@ def concept_graph_png(question: Question, llm: LLMAssessment, title: str = "") -
                bbox_to_anchor=(0.5, -0.02))
     if title:
         fig.suptitle(title, fontsize=13)
+    return _png(fig)
+
+
+HEATMAP_MAX_ROWS = 40  # больше строк в картинке Telegram уже не читаются
+
+
+def heatmap_png(
+    question: Question,
+    matrix: list[tuple[str, dict[str, ConceptStatus]]],
+    title: str = "",
+) -> bytes:
+    """Тепловая карта «студент × понятие» (D3-4): цвет — статус понятия в последней попытке."""
+    rows = matrix[:HEATMAP_MAX_ROWS]
+    statuses = list(CONCEPT_COLORS)  # covered, partial, missing, wrong
+    data = [[statuses.index(r[c.id]) for c in question.concepts] for _, r in rows]
+
+    n_rows, n_cols = len(rows), len(question.concepts)
+    fig = Figure(figsize=(1.25 * n_cols + 2, 0.38 * n_rows + 2.6))
+    ax = fig.add_subplot()
+    ax.imshow(data, cmap=ListedColormap(list(CONCEPT_COLORS.values())), vmin=0,
+              vmax=len(statuses) - 1, aspect="auto")
+    ax.set_xticks(range(n_cols), labels=[_wrap(c.name, 14) for c in question.concepts],
+                  fontsize=8)
+    ax.xaxis.tick_top()
+    ax.set_yticks(range(n_rows), labels=[label for label, _ in rows], fontsize=8,
+                  family="monospace")
+    ax.set_xticks([x - 0.5 for x in range(1, n_cols)], minor=True)
+    ax.set_yticks([y - 0.5 for y in range(1, n_rows)], minor=True)
+    ax.grid(which="minor", color="white", linewidth=2)
+    ax.tick_params(which="both", length=0)
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+
+    handles = [Patch(fc=CONCEPT_COLORS[st], ec="#555555", label=CONCEPT_LABELS[st])
+               for st in statuses]
+    fig.legend(handles=handles, loc="lower center", ncol=4, fontsize=9, frameon=False)
+    if title:
+        fig.suptitle(title, fontsize=12)
+    fig.subplots_adjust(bottom=0.55 / (0.38 * n_rows + 2.6))
     return _png(fig)
 
 
