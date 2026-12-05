@@ -1,19 +1,29 @@
-"""Сценарий студента: выбрать вопрос → ответить → получить карточку оценки."""
+"""Сценарий студента: выбрать вопрос → ответить → получить картинки и карточку оценки."""
+import asyncio
 import logging
 
 from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import (
+    BufferedInputFile,
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    InputMediaPhoto,
+    Message,
+)
 from aiogram.utils.chat_action import ChatActionSender
 from openai import OpenAIError
 
 from bot.render import render_evaluation, render_question
 from core.config import get_settings
 from core.llm import AnswerError, LLMError
-from core.models import Question
+from core.models import Evaluation, Question
 from core.pipeline import evaluate
+from core.visual import render_images
 
 log = logging.getLogger(__name__)
 router = Router(name="student")
@@ -113,10 +123,28 @@ async def on_answer(
         return
     await state.set_state(None)  # данные (question_id) сохраняются для «Ответить ещё раз»
     log.info("%s: S=%.1f, %s", q.id, e.score, e.verdict)
-    await status.edit_text(
-        render_evaluation(q, e, teacher=is_teacher(message)),
-        reply_markup=after_result_keyboard(q.id),
-    )
+    card = render_evaluation(q, e, teacher=is_teacher(message))
+    keyboard = after_result_keyboard(q.id)
+    if await send_images(message, q, e):
+        # картинки выше, карточка с кнопками — последним сообщением
+        await status.delete()
+        await message.answer(card, reply_markup=keyboard)
+    else:
+        await status.edit_text(card, reply_markup=keyboard)
+
+
+async def send_images(message: Message, q: Question, e: Evaluation) -> bool:
+    """Радар и граф понятий альбомом. Без картинок карточка всё равно придёт."""
+    try:
+        radar, graph = await asyncio.to_thread(render_images, q, e)
+        await message.answer_media_group([
+            InputMediaPhoto(media=BufferedInputFile(radar, "profile.png")),
+            InputMediaPhoto(media=BufferedInputFile(graph, "concepts.png")),
+        ])
+    except (TelegramAPIError, ValueError, OSError, RuntimeError):
+        log.exception("Не удалось отправить картинки к оценке %s", q.id)
+        return False
+    return True
 
 
 @router.message(Answering.waiting)

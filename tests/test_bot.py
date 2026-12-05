@@ -1,4 +1,4 @@
-"""D1-5: бот студента — вёрстка карточки и сценарий целиком через поддельный Telegram."""
+"""D1-5, D2-5: бот студента — вёрстка карточки и сценарий через поддельный Telegram."""
 import asyncio
 import json
 from datetime import datetime
@@ -9,11 +9,18 @@ from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.base import BaseSession
 from aiogram.enums import ParseMode
-from aiogram.methods import AnswerCallbackQuery, EditMessageText, SendMessage
+from aiogram.methods import (
+    AnswerCallbackQuery,
+    DeleteMessage,
+    EditMessageText,
+    SendMediaGroup,
+    SendMessage,
+)
 from aiogram.types import CallbackQuery, Chat, Message, Update, User
 from conftest import FakeClient
 
 import core.pipeline
+from bot import student
 from bot.main import build_dispatcher
 from bot.render import bar, render_evaluation
 from core.models import LLMAssessment
@@ -89,6 +96,10 @@ class FakeSession(BaseSession):
                 message_id=len(self.requests), date=datetime.now(),
                 chat=Chat(id=chat_id, type="private"), text=method.text,
             ).as_(bot)
+        if isinstance(method, SendMediaGroup):
+            return [Message(message_id=100 + i, date=datetime.now(),
+                            chat=Chat(id=method.chat_id, type="private")).as_(bot)
+                    for i in range(len(method.media))]
         return True
 
     async def stream_content(self, *args, **kwargs):  # pragma: no cover
@@ -124,6 +135,8 @@ def setup(monkeypatch):
         "bot.student.evaluate",
         lambda q, a: original(q, a, client=fake_llm, use_embeddings=False),
     )
+    # роутер — модульный синглтон, aiogram даёт подключить его только к одному диспетчеру
+    monkeypatch.setattr(student.router, "_parent_router", None)
     session = FakeSession()
     bot = Bot("42:TEST", session=session, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = build_dispatcher({QUESTION.id: QUESTION})
@@ -152,6 +165,30 @@ def test_full_student_flow(setup) -> None:
     card = texts[-1]
     assert "Оценка 2 из 5" in card and "Подумай о коллизиях." in card
     assert "Для преподавателя" not in card  # пользователь не преподаватель
-    last_edit = [r for r in session.requests if isinstance(r, EditMessageText)][-1]
-    assert last_edit.reply_markup.inline_keyboard[0][0].callback_data == "q:hash_table"
+    # картинки альбомом, статус «анализирую» удалён, карточка с кнопками — последней
+    album = next(r for r in session.requests if isinstance(r, SendMediaGroup))
+    assert len(album.media) == 2
+    assert any(isinstance(r, DeleteMessage) for r in session.requests)
+    last = session.requests[-1]
+    assert isinstance(last, SendMessage) and last.text == card
+    assert last.reply_markup.inline_keyboard[0][0].callback_data == "q:hash_table"
     assert any(isinstance(r, AnswerCallbackQuery) for r in session.requests)
+
+
+def test_card_without_images_when_drawing_fails(setup, monkeypatch) -> None:
+    bot, dp, session, _ = setup
+
+    def broken(q, e):
+        raise ValueError("не нарисовалось")
+
+    monkeypatch.setattr("bot.student.render_images", broken)
+
+    async def scenario():
+        await dp.feed_update(bot, cb_update(1, f"q:{QUESTION.id}"))
+        await dp.feed_update(bot, msg_update(2, "Хеш-таблица всегда работает за O(1)."))
+
+    asyncio.run(scenario())
+    assert not any(isinstance(r, SendMediaGroup) for r in session.requests)
+    last_edit = [r for r in session.requests if isinstance(r, EditMessageText)][-1]
+    assert "Оценка 2 из 5" in last_edit.text
+    assert last_edit.reply_markup.inline_keyboard[0][0].callback_data == "q:hash_table"

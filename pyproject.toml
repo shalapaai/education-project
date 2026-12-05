@@ -17,8 +17,9 @@ dependencies = [
     "pyyaml>=6.0",
     "razdel>=0.5",
     "pymorphy3>=2.0",
+    "matplotlib>=3.8",  # радар и граф понятий (D2-5)
 ]
-# Дальше добавляются: networkx и matplotlib (D2-5), scikit-learn и scipy (D4-*).
+# Дальше добавляются: scikit-learn и scipy (D4-*).
 
 [project.optional-dependencies]
 # Эмбеддинги (D2-2). torch сюда НЕ входит: сначала поставить CPU-версию вручную
