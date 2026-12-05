@@ -15,6 +15,9 @@ dist/
 
 # Данные времени выполнения
 *.db
+*.db-wal
+*.db-shm
+*.secret
 *.sqlite3
 eval/cache/
 

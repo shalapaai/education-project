@@ -22,6 +22,11 @@ class Settings(BaseSettings):
     embedding_model: str = "cointegrated/rubert-tiny2"
     embedding_threshold: float | None = None  # None — порог по умолчанию из core.embeddings
 
+    # Хранилище (D3-1). Секрет псевдонимизации Telegram ID; если не задан — создаётся
+    # файл <база>.secret рядом с базой
+    database_path: Path = ROOT / "data" / "bot.db"
+    pseudonym_secret: SecretStr | None = None
+
     bot_token: SecretStr | None = None
     # В .env: TEACHER_IDS=123456,@username — числовые ID и/или ники через запятую
     teacher_ids_raw: str = Field(default="", validation_alias="TEACHER_IDS")

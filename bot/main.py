@@ -11,12 +11,14 @@ from bot import student
 from core.config import get_settings
 from core.models import Question
 from core.questions import load_questions
+from storage import Storage, load_secret
 
 log = logging.getLogger(__name__)
 
 
-def build_dispatcher(questions: dict[str, Question]) -> Dispatcher:
-    dp = Dispatcher(questions=questions)  # questions попадает в обработчики аргументом
+def build_dispatcher(questions: dict[str, Question], db: Storage) -> Dispatcher:
+    # questions и db попадают в обработчики аргументами («storage» в aiogram занято FSM)
+    dp = Dispatcher(questions=questions, db=db)
     dp.include_router(student.router)
     return dp
 
@@ -41,7 +43,13 @@ async def main() -> None:
         await asyncio.to_thread(get_model)
     except Exception:  # noqa: BLE001 — без эмбеддингов бот всё равно работает
         log.warning("Модель эмбеддингов не загрузилась — оценка будет только через LLM")
-    await build_dispatcher(questions).start_polling(bot)
+    secret = settings.pseudonym_secret.get_secret_value() if settings.pseudonym_secret else None
+    db = Storage(settings.database_path, load_secret(secret, settings.database_path))
+    log.info("База: %s, ждут проверки: %d", settings.database_path, db.pending_reviews_count())
+    try:
+        await build_dispatcher(questions, db).start_polling(bot)
+    finally:
+        db.close()
 
 
 if __name__ == "__main__":

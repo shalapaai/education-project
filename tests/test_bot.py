@@ -26,6 +26,7 @@ from bot.render import bar, render_evaluation
 from core.models import LLMAssessment
 from core.questions import load_question
 from core.scoring import build_evaluation
+from storage import Storage
 
 QUESTION = load_question(Path(__file__).parent / "fixtures" / "questions" / "hash_table.yaml")
 
@@ -139,7 +140,7 @@ def setup(monkeypatch):
     monkeypatch.setattr(student.router, "_parent_router", None)
     session = FakeSession()
     bot = Bot("42:TEST", session=session, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
-    dp = build_dispatcher({QUESTION.id: QUESTION})
+    dp = build_dispatcher({QUESTION.id: QUESTION}, Storage(":memory:", b"test"))
     return bot, dp, session, fake_llm
 
 
@@ -173,7 +174,7 @@ def test_full_student_flow(setup) -> None:
     assert isinstance(last, SendMessage) and last.text == card
     assert "Попытка 1 из 3" in card and "Эталонный ответ" not in card  # эталон — не сразу
     retry = last.reply_markup.inline_keyboard[0][0]
-    assert retry.callback_data == "retry" and "Попытка 2 из 3" in retry.text
+    assert retry.callback_data == "retry:hash_table" and "Попытка 2 из 3" in retry.text
     assert any(isinstance(r, AnswerCallbackQuery) for r in session.requests)
 
 
@@ -193,7 +194,7 @@ def test_card_without_images_when_drawing_fails(setup, monkeypatch) -> None:
     assert not any(isinstance(r, SendMediaGroup) for r in session.requests)
     last_edit = [r for r in session.requests if isinstance(r, EditMessageText)][-1]
     assert "Оценка 2 из 5" in last_edit.text
-    assert last_edit.reply_markup.inline_keyboard[0][0].callback_data == "retry"
+    assert last_edit.reply_markup.inline_keyboard[0][0].callback_data == "retry:hash_table"
 
 
 # ----------------------------------------------------------------- формирующий цикл (D2-6)
@@ -205,7 +206,7 @@ def llm_answer(c: float, verdict_hint: str = "") -> str:
     return json.dumps(data)
 
 
-def cycle_setup(monkeypatch, *answers: str):
+def cycle_setup(monkeypatch, *answers: str, db: Storage | None = None):
     fake_llm = FakeClient(*answers)
     original = core.pipeline.evaluate
     monkeypatch.setattr("bot.student.evaluate",
@@ -213,7 +214,8 @@ def cycle_setup(monkeypatch, *answers: str):
     monkeypatch.setattr(student.router, "_parent_router", None)
     session = FakeSession()
     bot = Bot("42:TEST", session=session, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
-    return bot, build_dispatcher({QUESTION.id: QUESTION}), session, fake_llm
+    db = db or Storage(":memory:", b"test")
+    return bot, build_dispatcher({QUESTION.id: QUESTION}, db), session, fake_llm
 
 
 def test_three_attempts_show_progress_then_reference(monkeypatch) -> None:
@@ -224,11 +226,11 @@ def test_three_attempts_show_progress_then_reference(monkeypatch) -> None:
     async def scenario():
         await dp.feed_update(bot, cb_update(1, f"q:{QUESTION.id}"))
         await dp.feed_update(bot, msg_update(2, answer))
-        await dp.feed_update(bot, cb_update(3, "retry"))
+        await dp.feed_update(bot, cb_update(3, "retry:hash_table"))
         await dp.feed_update(bot, msg_update(4, answer))
-        await dp.feed_update(bot, cb_update(5, "retry"))
+        await dp.feed_update(bot, cb_update(5, "retry:hash_table"))
         await dp.feed_update(bot, msg_update(6, answer))
-        await dp.feed_update(bot, cb_update(7, "retry"))  # попыток больше нет
+        await dp.feed_update(bot, cb_update(7, "retry:hash_table"))  # попыток больше нет
 
     asyncio.run(scenario())
     texts = session.texts()
@@ -245,7 +247,7 @@ def test_three_attempts_show_progress_then_reference(monkeypatch) -> None:
     restart = session.requests[-2].reply_markup.inline_keyboard[0][0]  # под эталоном
     assert restart.callback_data == f"q:{QUESTION.id}"
     alert = session.requests[-1]
-    assert isinstance(alert, AnswerCallbackQuery) and "закончились" in alert.text
+    assert isinstance(alert, AnswerCallbackQuery) and "уже пройден" in alert.text
     albums = [r for r in session.requests if isinstance(r, SendMediaGroup)]
     assert len(albums) == 3
 
@@ -262,7 +264,34 @@ def test_full_answer_ends_cycle_early(monkeypatch) -> None:
     assert "Ответ полный" in last and "Эталонный ответ" in last
 
 
-def test_retry_after_restart_asks_to_pick(monkeypatch) -> None:
+def test_retry_without_history_asks_to_pick(monkeypatch) -> None:
     bot, dp, session, fake_llm = cycle_setup(monkeypatch)
-    asyncio.run(dp.feed_update(bot, cb_update(1, "retry")))  # истории нет
+    asyncio.run(dp.feed_update(bot, cb_update(1, "retry:hash_table")))  # попыток не было
     assert "Выбери вопрос" in session.texts()[-1] and not fake_llm.calls
+
+
+def test_cycle_survives_bot_restart(monkeypatch, tmp_path) -> None:
+    """D3-1: попытка 1 до перезапуска, попытка 2 — после, с «было → стало»."""
+    path = tmp_path / "bot.db"
+    bot, dp, _, _ = cycle_setup(monkeypatch, llm_answer(0.2, "Что такое коллизия?"),
+                                db=Storage(path, b"secret"))
+
+    async def first():
+        await dp.feed_update(bot, cb_update(1, f"q:{QUESTION.id}"))
+        await dp.feed_update(bot, msg_update(2, "Хеш-функция считает индекс."))
+
+    asyncio.run(first())
+    dp["db"].close()
+
+    # «перезапуск»: новый диспетчер, пустая память FSM, та же база
+    bot, dp, session, _ = cycle_setup(monkeypatch, llm_answer(0.5), db=Storage(path, b"secret"))
+
+    async def second():
+        await dp.feed_update(bot, cb_update(3, "retry:hash_table"))
+        await dp.feed_update(bot, msg_update(4, "Хеш-функция считает индекс, бывают коллизии."))
+
+    asyncio.run(second())
+    texts = session.texts()
+    assert "Попытка 2 из 3." in texts[0] and "Что такое коллизия?" in texts[0]
+    card = next(t for t in texts if t.startswith(("🔴", "🟡", "🟢")))
+    assert "Попытка 2 из 3" in card and "Было → стало: <b>20 → 50</b>" in card

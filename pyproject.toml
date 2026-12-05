@@ -35,7 +35,7 @@ dev = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["core*", "bot*"]
+include = ["core*", "bot*", "storage*"]
 
 [tool.ruff]
 line-length = 100

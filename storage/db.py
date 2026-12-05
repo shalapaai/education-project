@@ -1,0 +1,209 @@
+"""Хранилище на SQLite (D3-1): пользователи, попытки, оценки, проверки преподавателя.
+
+Приватность:
+- Telegram ID не хранится: вместо него user_key = HMAC-SHA256(секрет, id). Секрет
+  лежит вне базы (PSEUDONYM_SECRET в .env или файл рядом с базой), поэтому по одной
+  базе ID не восстановить перебором.
+- Чтобы отправить студенту исправленную оценку (D3-3), нужен chat_id. Он хранится
+  только в строке ожидающей проверки и стирается, когда проверка завершена.
+
+Запросы синхронные: SQLite на локальном диске отвечает за доли миллисекунды,
+это не блокирует бота заметно.
+"""
+import hashlib
+import hmac
+import logging
+import secrets
+import sqlite3
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+from core.models import Evaluation
+
+log = logging.getLogger(__name__)
+
+SCHEMA_VERSION = 1
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+    user_key   TEXT PRIMARY KEY,               -- HMAC от Telegram ID
+    role       TEXT NOT NULL DEFAULT 'student',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS attempts (
+    id          INTEGER PRIMARY KEY,
+    user_key    TEXT NOT NULL REFERENCES users(user_key),
+    question_id TEXT NOT NULL,
+    cycle       INTEGER NOT NULL,              -- номер прохода вопроса этим студентом
+    attempt_no  INTEGER NOT NULL,              -- номер попытки внутри цикла, с 1
+    answer      TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    UNIQUE (user_key, question_id, cycle, attempt_no)
+);
+
+CREATE TABLE IF NOT EXISTS evaluations (
+    attempt_id   INTEGER PRIMARY KEY REFERENCES attempts(id),
+    score        REAL NOT NULL,
+    grade5       INTEGER NOT NULL,
+    verdict      TEXT NOT NULL,
+    needs_review INTEGER NOT NULL,
+    model        TEXT NOT NULL,
+    data         TEXT NOT NULL                 -- Evaluation целиком, JSON
+);
+
+CREATE TABLE IF NOT EXISTS teacher_reviews (
+    id             INTEGER PRIMARY KEY,
+    attempt_id     INTEGER NOT NULL UNIQUE REFERENCES attempts(id),
+    status         TEXT NOT NULL DEFAULT 'pending',  -- pending | agreed | changed | commented
+    reasons        TEXT NOT NULL,                     -- почему ответ попал на проверку
+    reviewer_key   TEXT,
+    new_score      REAL,
+    comment        TEXT,
+    notify_chat_id INTEGER,                           -- только пока проверка не завершена
+    created_at     TEXT NOT NULL,
+    resolved_at    TEXT
+);
+
+CREATE INDEX IF NOT EXISTS attempts_by_user ON attempts (user_key, question_id, cycle);
+CREATE INDEX IF NOT EXISTS reviews_by_status ON teacher_reviews (status);
+"""
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def load_secret(configured: str | None, db_path: Path) -> bytes:
+    """Секрет псевдонимизации: из .env, иначе из файла рядом с базой (создаётся один раз)."""
+    if configured:
+        return configured.encode()
+    path = db_path.with_name(db_path.name + ".secret")
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(secrets.token_hex(32), encoding="utf-8")
+        path.chmod(0o600)
+        log.warning("PSEUDONYM_SECRET не задан — создан %s. Не теряй его: без него "
+                    "студенты получат новые псевдонимы", path)
+    return path.read_text(encoding="utf-8").strip().encode()
+
+
+@dataclass(frozen=True)
+class SavedAttempt:
+    attempt_id: int
+    attempt_no: int
+    review_id: int | None
+
+
+class Storage:
+    def __init__(self, path: Path | str, secret: bytes) -> None:
+        if not secret:
+            raise ValueError("пустой секрет псевдонимизации")
+        self._secret = secret
+        self.path = Path(path)
+        if str(path) != ":memory:":
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA foreign_keys = ON")
+        self.conn.execute("PRAGMA journal_mode = WAL")
+        self.conn.executescript(SCHEMA)
+        self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    def close(self) -> None:
+        self.conn.close()
+
+    # ------------------------------------------------------------------ пользователи
+
+    def user_key(self, telegram_id: int) -> str:
+        return hmac.new(self._secret, str(telegram_id).encode(), hashlib.sha256).hexdigest()[:32]
+
+    def ensure_user(self, telegram_id: int, role: str = "student") -> str:
+        key = self.user_key(telegram_id)
+        self.conn.execute(
+            "INSERT INTO users (user_key, role, created_at) VALUES (?, ?, ?) "
+            "ON CONFLICT (user_key) DO UPDATE SET role = excluded.role",
+            (key, role, _now()),
+        )
+        return key
+
+    # ------------------------------------------------------------------ попытки
+
+    def next_cycle(self, user_key: str, question_id: str) -> int:
+        """Номер нового прохода вопроса (предыдущие циклы остаются в истории)."""
+        row = self.conn.execute(
+            "SELECT MAX(cycle) FROM attempts WHERE user_key = ? AND question_id = ?",
+            (user_key, question_id),
+        ).fetchone()
+        return (row[0] or 0) + 1
+
+    def cycle_history(self, user_key: str, question_id: str, cycle: int) -> list[Evaluation]:
+        rows = self.conn.execute(
+            "SELECT e.data FROM attempts a JOIN evaluations e ON e.attempt_id = a.id "
+            "WHERE a.user_key = ? AND a.question_id = ? AND a.cycle = ? ORDER BY a.attempt_no",
+            (user_key, question_id, cycle),
+        ).fetchall()
+        return [Evaluation.model_validate_json(r["data"]) for r in rows]
+
+    def latest_cycle(self, user_key: str, question_id: str) -> tuple[int, list[Evaluation]] | None:
+        """Последний цикл по вопросу с его попытками; None — студент ещё не отвечал."""
+        cycle = self.next_cycle(user_key, question_id) - 1
+        if cycle == 0:
+            return None
+        return cycle, self.cycle_history(user_key, question_id, cycle)
+
+    def save_attempt(
+        self,
+        user_key: str,
+        question_id: str,
+        cycle: int,
+        evaluation: Evaluation,
+        model: str,
+        chat_id: int | None = None,
+    ) -> SavedAttempt:
+        """Попытка, её оценка и (если нужен флаг) заявка на проверку — одной транзакцией."""
+        with self._transaction():
+            attempt_no = self.conn.execute(
+                "SELECT COUNT(*) FROM attempts WHERE user_key = ? AND question_id = ? "
+                "AND cycle = ?", (user_key, question_id, cycle),
+            ).fetchone()[0] + 1
+            attempt_id = self.conn.execute(
+                "INSERT INTO attempts (user_key, question_id, cycle, attempt_no, answer, "
+                "created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (user_key, question_id, cycle, attempt_no, evaluation.answer, _now()),
+            ).lastrowid
+            self.conn.execute(
+                "INSERT INTO evaluations (attempt_id, score, grade5, verdict, needs_review, "
+                "model, data) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (attempt_id, evaluation.score, evaluation.grade5, evaluation.verdict,
+                 int(evaluation.needs_review), model, evaluation.model_dump_json()),
+            )
+            review_id = None
+            if evaluation.needs_review:
+                review_id = self.conn.execute(
+                    "INSERT INTO teacher_reviews (attempt_id, reasons, notify_chat_id, "
+                    "created_at) VALUES (?, ?, ?, ?)",
+                    (attempt_id, "; ".join(evaluation.review_reasons), chat_id, _now()),
+                ).lastrowid
+        return SavedAttempt(attempt_id, attempt_no, review_id)
+
+    def pending_reviews_count(self) -> int:
+        return self.conn.execute(
+            "SELECT COUNT(*) FROM teacher_reviews WHERE status = 'pending'"
+        ).fetchone()[0]
+
+    def _transaction(self):
+        return _Transaction(self.conn)
+
+
+class _Transaction:
+    """BEGIN IMMEDIATE … COMMIT/ROLLBACK (соединение в autocommit-режиме)."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self.conn = conn
+
+    def __enter__(self) -> None:
+        self.conn.execute("BEGIN IMMEDIATE")
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.conn.execute("ROLLBACK" if exc_type else "COMMIT")

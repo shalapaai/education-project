@@ -1,7 +1,7 @@
 """Сценарий студента: выбрать вопрос → ответить → картинки и карточка оценки.
 
-Формирующий цикл (D2-6): до MAX_ATTEMPTS попыток на вопрос. В данных FSM лежат
-question_id, attempt (сколько попыток сделано) и previous (итог прошлой попытки).
+Формирующий цикл (D2-6): до MAX_ATTEMPTS попыток на вопрос. История попыток — в SQLite
+(D3-1), поэтому переживает перезапуск бота. В FSM только question_id и номер цикла.
 """
 import asyncio
 import logging
@@ -29,6 +29,7 @@ from core.llm import AnswerError, LLMError
 from core.models import Criteria, Evaluation, Question
 from core.pipeline import evaluate
 from core.visual import render_images
+from storage import Storage
 
 log = logging.getLogger(__name__)
 router = Router(name="student")
@@ -52,7 +53,8 @@ def after_result_keyboard(question_id: str, next_attempt: int | None) -> InlineK
         first = InlineKeyboardButton(text="🔁 Начать вопрос заново", callback_data=f"q:{question_id}")
     else:
         first = InlineKeyboardButton(
-            text=f"✍️ Попытка {next_attempt} из {MAX_ATTEMPTS}", callback_data="retry")
+            text=f"✍️ Попытка {next_attempt} из {MAX_ATTEMPTS}",
+            callback_data=f"retry:{question_id}")
     return InlineKeyboardMarkup(inline_keyboard=[[
         first, InlineKeyboardButton(text="📚 Другой вопрос", callback_data="menu"),
     ]])
@@ -61,6 +63,11 @@ def after_result_keyboard(question_id: str, next_attempt: int | None) -> InlineK
 def is_teacher(message_or_query: Message | CallbackQuery) -> bool:
     user = message_or_query.from_user
     return get_settings().is_teacher(user.id, user.username)
+
+
+def user_key(db: Storage, event: Message | CallbackQuery) -> str:
+    """Псевдоним пользователя в базе (Telegram ID не хранится)."""
+    return db.ensure_user(event.from_user.id, "teacher" if is_teacher(event) else "student")
 
 
 @router.message(CommandStart())
@@ -90,7 +97,9 @@ async def on_menu(query: CallbackQuery, state: FSMContext, questions: dict[str, 
 
 
 @router.callback_query(F.data.startswith("q:"))
-async def on_pick(query: CallbackQuery, state: FSMContext, questions: dict[str, Question]) -> None:
+async def on_pick(
+    query: CallbackQuery, state: FSMContext, questions: dict[str, Question], db: Storage
+) -> None:
     if await state.get_state() == Answering.evaluating.state:
         await query.answer("Ещё проверяю предыдущий ответ…")
         return
@@ -99,30 +108,35 @@ async def on_pick(query: CallbackQuery, state: FSMContext, questions: dict[str, 
         await query.answer("Этого вопроса больше нет", show_alert=True)
         return
     await state.set_state(Answering.waiting)
-    await state.set_data({"question_id": q.id, "attempt": 0, "previous": None})
+    # новый цикл; строка в базе появится только с первым оценённым ответом
+    cycle = db.next_cycle(user_key(db, query), q.id)
+    await state.set_data({"question_id": q.id, "cycle": cycle})
     await query.message.answer(render_question(q))
     await query.answer()
 
 
-@router.callback_query(F.data == "retry")
-async def on_retry(query: CallbackQuery, state: FSMContext, questions: dict[str, Question]) -> None:
+@router.callback_query(F.data.startswith("retry:"))
+async def on_retry(
+    query: CallbackQuery, state: FSMContext, questions: dict[str, Question], db: Storage
+) -> None:
     if await state.get_state() == Answering.evaluating.state:
         await query.answer("Ещё проверяю предыдущий ответ…")
         return
-    data = await state.get_data()
-    q = questions.get(data.get("question_id", ""))
-    if q is None or not data.get("previous"):  # бот перезапускался — история потеряна
-        await query.message.answer("Не помню, на чём мы остановились. Выбери вопрос:",
+    q = questions.get(query.data.removeprefix("retry:"))
+    latest = db.latest_cycle(user_key(db, query), q.id) if q else None
+    if q is None or latest is None or not latest[1]:
+        await query.message.answer("Не нашёл прошлых попыток. Выбери вопрос:",
                                    reply_markup=questions_keyboard(questions))
         await query.answer()
         return
-    attempt = data["attempt"] + 1
-    if attempt > MAX_ATTEMPTS:
-        await query.answer("Попытки по этому вопросу закончились", show_alert=True)
+    cycle, history = latest
+    if is_final(len(history), history[-1]):
+        await query.answer("Этот вопрос уже пройден — начни его заново из меню",
+                           show_alert=True)
         return
     await state.set_state(Answering.waiting)
-    hint = data["previous"].get("hint_question", "")
-    await query.message.answer(render_retry(q, attempt, hint))
+    await state.set_data({"question_id": q.id, "cycle": cycle})
+    await query.message.answer(render_retry(q, len(history) + 1, history[-1].llm.hint_question))
     await query.answer()
 
 
@@ -133,12 +147,18 @@ async def on_busy(message: Message) -> None:
 
 @router.message(Answering.waiting, F.text)
 async def on_answer(
-    message: Message, state: FSMContext, bot: Bot, questions: dict[str, Question]
+    message: Message, state: FSMContext, bot: Bot, questions: dict[str, Question], db: Storage
 ) -> None:
     data = await state.get_data()
     q = questions[data["question_id"]]
-    attempt = data.get("attempt", 0) + 1
-    previous = AttemptSummary.model_validate(data["previous"]) if data.get("previous") else None
+    key = user_key(db, message)
+    history = db.cycle_history(key, q.id, data["cycle"])
+    if history and is_final(len(history), history[-1]):  # например, ответ пришёл дважды
+        await state.set_state(None)
+        await message.answer("Этот вопрос уже пройден. Начать заново — /questions.")
+        return
+    attempt = len(history) + 1
+    previous = AttemptSummary.of(history[-1]) if history else None
     await state.set_state(Answering.evaluating)
     status = await message.answer("⏳ Анализирую ответ… обычно это 5–15 секунд.")
     try:
@@ -157,10 +177,12 @@ async def on_answer(
         )
         return
     # Попытка засчитана только сейчас: короткий ответ и сбой модели попытку не тратят
+    saved = db.save_attempt(key, q.id, data["cycle"], e, get_settings().deepseek_model,
+                            chat_id=message.chat.id)
     final = is_final(attempt, e)
-    await state.set_state(None)  # данные сохраняются для следующей попытки
-    await state.update_data(attempt=attempt, previous=AttemptSummary.of(e).model_dump())
-    log.info("%s: попытка %d, S=%.1f, %s", q.id, attempt, e.score, e.verdict)
+    await state.set_state(None)  # question_id и cycle остаются для «Попытка N»
+    log.info("%s: попытка %d, S=%.1f, %s%s", q.id, attempt, e.score, e.verdict,
+             f", на проверку #{saved.review_id}" if saved.review_id else "")
 
     card = render_evaluation(q, e, teacher=is_teacher(message), attempt=attempt,
                              previous=previous)
