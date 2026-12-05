@@ -13,4 +13,5 @@ class FakeClient:
     async def _create(self, **kwargs):
         self.calls.append(kwargs)
         msg = SimpleNamespace(content=self.contents.pop(0))
-        return SimpleNamespace(choices=[SimpleNamespace(message=msg)], usage=None)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=msg, finish_reason="stop")], usage=None)

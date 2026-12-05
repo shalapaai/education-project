@@ -186,7 +186,10 @@ async def assess(
             )
         except (ValueError, ValidationError) as e:  # JSONDecodeError — подкласс ValueError
             last_error = str(e)[:1000]
-            log.warning("LLM %s, попытка %d: невалидный ответ: %s", question.id, attempt, last_error)
+            log.warning(  # finish_reason=length — ответ обрезан по max_tokens
+                "LLM %s, попытка %d: невалидный ответ (finish_reason=%s): %s",
+                question.id, attempt, resp.choices[0].finish_reason, last_error,
+            )
             messages += [
                 {"role": "assistant", "content": content or "(пусто)"},
                 {
