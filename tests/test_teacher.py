@@ -7,7 +7,13 @@ import pytest
 from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from aiogram.methods import EditMessageText, SendMessage, SendPhoto, SetMyCommands
+from aiogram.methods import (
+    EditMessageText,
+    SendDocument,
+    SendMessage,
+    SendPhoto,
+    SetMyCommands,
+)
 from aiogram.types import CallbackQuery, Chat, Message, Update, User
 from conftest import FakeClient
 from test_bot import LLM_JSON, QUESTION, FakeSession, detach_routers
@@ -78,7 +84,7 @@ def test_teacher_and_student_get_different_menus(env) -> None:
     menu = sent(teacher)[-1]
     assert "Меню преподавателя" in menu.text and "числовой ID" not in menu.text
     buttons = [b.callback_data for row in menu.reply_markup.inline_keyboard for b in row]
-    assert buttons == ["t:review", "t:stats", "t:questions", "menu"]
+    assert buttons == ["t:review", "t:stats", "t:questions", "t:export", "menu"]
 
     student = run(msg(2, STUDENT, "/start"))
     assert not any(isinstance(r, SetMyCommands) for r in student)
@@ -228,3 +234,33 @@ def test_question_stats_without_answers(env) -> None:
     assert not any(isinstance(r, SendPhoto) for r in reqs)
     alert = reqs[-1]
     assert "ещё нет ответов" in alert.text
+
+
+# ----------------------------------------------------------------- /export (D3-5)
+
+
+def csv_rows(doc: SendDocument) -> list[list[str]]:
+    raw = doc.document.data
+    assert raw.startswith(b"\xef\xbb\xbf")  # BOM — Excel узнает UTF-8
+    return [line.split(";") for line in raw.decode("utf-8-sig").strip().split("\r\n")]
+
+
+def test_export_journal_uses_teacher_grade(env) -> None:
+    run, db = env
+    assert "нечего выгружать" in sent(run(msg(1, TEACHER, "/export")))[-1].text
+    student_answers(run, 2)  # попытка с флагом, система поставила 2
+    review_id = db.next_review().review_id
+    run(cb(5, TEACHER, f"rv:nocomment:{review_id}:4"))  # преподаватель поставил 4
+    teacher_try = run(cb(6, TEACHER, f"q:{QUESTION.id}"), msg(7, TEACHER, ANSWER))
+    assert teacher_try  # попытка преподавателя в выгрузку не попадёт
+
+    docs = [r for r in run(cb(8, TEACHER, "t:export")) if isinstance(r, SendDocument)]
+    assert [d.document.filename.split("_")[0] for d in docs] == ["journal", "attempts"]
+    journal, attempts = csv_rows(docs[0]), csv_rows(docs[1])
+    assert journal[0] == ["студент", QUESTION.title]
+    student = db.user_key(STUDENT.id)[:6]
+    assert journal[1:] == [[student, "4"]]  # итог — оценка преподавателя
+    assert attempts[0][0] == "студент" and len(attempts) == 2
+    row = dict(zip(attempts[0], attempts[1], strict=True))
+    assert row["оценка системы"] == "2" and row["проверка"] == "изменена"
+    assert row["итоговая оценка"] == "4" and "," in row["балл системы"]

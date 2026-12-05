@@ -6,6 +6,7 @@
 """
 import asyncio
 import logging
+from datetime import datetime
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError
@@ -37,6 +38,7 @@ from core.config import get_settings
 from core.models import Question
 from core.visual import heatmap_png
 from storage import Storage
+from storage.export import attempts_csv, journal_csv
 
 log = logging.getLogger(__name__)
 router = Router(name="teacher")
@@ -49,6 +51,7 @@ TEACHER_COMMANDS = [
     BotCommand(command="start", description="Меню преподавателя"),
     BotCommand(command="review", description="Ответы на проверку"),
     BotCommand(command="stats", description="Сводка по вопросам"),
+    BotCommand(command="export", description="Оценки в CSV для журнала"),
     BotCommand(command="questions", description="Пройти вопрос как студент"),
 ]
 
@@ -69,6 +72,7 @@ def teacher_keyboard(pending: int) -> InlineKeyboardMarkup:
         [button(text=f"📋 Проверка ответов ({pending})", callback_data="t:review")],
         [button(text="📊 Сводка по вопросам", callback_data="t:stats")],
         [button(text="📚 Вопросы и рубрики", callback_data="t:questions")],
+        [button(text="📤 Экспорт оценок (CSV)", callback_data="t:export")],
         [button(text="🧑‍🎓 Пройти вопрос как студент", callback_data="menu")],
     ])
 
@@ -167,6 +171,37 @@ async def on_question_stats(
     await query.message.answer(render_question_stats(q, st), reply_markup=InlineKeyboardMarkup(
         inline_keyboard=[[InlineKeyboardButton(text="⬅️ Ко всем вопросам",
                                                callback_data="t:stats")]]))
+
+
+async def _export(message: Message, questions: dict[str, Question], db: Storage) -> None:
+    titles = {q.id: q.title for q in questions.values()}
+    journal = journal_csv(db, titles)
+    if journal.count(b"\r\n") <= 1:  # только заголовок
+        await message.answer("Пока нечего выгружать — студенты ещё не отвечали.",
+                             reply_markup=back_keyboard())
+        return
+    stamp = datetime.now().strftime("%Y-%m-%d")
+    await message.answer_document(
+        BufferedInputFile(journal, f"journal_{stamp}.csv"),
+        caption="📤 Журнал: итоговая оценка последней попытки по каждому вопросу "
+                "(с учётом исправлений). Студенты — под псевдонимами, как в /review.")
+    await message.answer_document(
+        BufferedInputFile(attempts_csv(db, titles), f"attempts_{stamp}.csv"),
+        caption="Все попытки подробно: балл системы, вердикт, итог проверки.",
+        reply_markup=back_keyboard())
+
+
+@router.message(Command("export"))
+async def on_export_command(
+    message: Message, questions: dict[str, Question], db: Storage
+) -> None:
+    await _export(message, questions, db)
+
+
+@router.callback_query(F.data == "t:export")
+async def on_export(query: CallbackQuery, questions: dict[str, Question], db: Storage) -> None:
+    await query.answer()
+    await _export(query.message, questions, db)
 
 
 class ReviewInput(StatesGroup):

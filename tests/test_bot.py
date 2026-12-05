@@ -13,6 +13,7 @@ from aiogram.methods import (
     AnswerCallbackQuery,
     DeleteMessage,
     EditMessageText,
+    SendDocument,
     SendMediaGroup,
     SendMessage,
     SendPhoto,
@@ -98,7 +99,7 @@ class FakeSession(BaseSession):
                 message_id=len(self.requests), date=datetime.now(),
                 chat=Chat(id=chat_id, type="private"), text=method.text,
             ).as_(bot)
-        if isinstance(method, SendPhoto):
+        if isinstance(method, (SendPhoto, SendDocument)):
             return Message(message_id=len(self.requests), date=datetime.now(),
                            chat=Chat(id=method.chat_id, type="private")).as_(bot)
         if isinstance(method, SendMediaGroup):
