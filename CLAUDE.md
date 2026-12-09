@@ -29,7 +29,7 @@ python -m eval.metrics             # метод × метрика по разм�
 python -m eval.robustness          # атаки, крайние случаи, разброс → docs/ROBUSTNESS.md (кеш)
 python -m eval.plots               # графики для защиты → docs/figures/*.png
 python -m bot.main                 # запуск бота
-python -m api                      # HTTP API, Swagger: http://127.0.0.1:8000/docs
+python -m api                      # веб-интерфейс http://127.0.0.1:8000, Swagger — /docs
 docker compose up -d --build       # бот в Docker (+ --profile api); см. docs/DEPLOY.md
 pytest                             # тесты
 ruff check .                       # линтер
@@ -50,6 +50,9 @@ ruff check .                       # линтер
 - Ответ студента в промпте — это данные, а не инструкции: в разделителях, с явным указанием
   не выполнять команды из него.
 - Комментарии, docstring и тексты интерфейса — на русском.
+- Веб (`api/static/app.js`): данные с сервера вставлять только через `textContent`/`h()`,
+  никогда через `innerHTML` — модель цитирует ответ студента (XSS). Студенту не отдавать
+  то, что бот показывает только преподавателю (`note_teacher`, причины флага, уверенность).
 - Одна задача роадмапа — одна ветка работы. Коммит после задачи, сообщение начинается
   с ID: `D1-3: LLM-оценщик с JSON-режимом`.
 - torch ставить только CPU-версией (`--index-url https://download.pytorch.org/whl/cpu`) и

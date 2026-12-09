@@ -1,5 +1,6 @@
-"""Хранилище (D3-1). Ядро о нём не знает: сохраняют интерфейсы (бот, будущий веб)."""
+"""Хранилище (D3-1). Ядро о нём не знает: сохраняют интерфейсы (бот, веб)."""
 from storage.db import (
+    AttemptReview,
     LectureInfo,
     ResolvedReview,
     ReviewItem,
@@ -8,5 +9,5 @@ from storage.db import (
     load_secret,
 )
 
-__all__ = ["LectureInfo", "ResolvedReview", "ReviewItem", "SavedAttempt", "Storage",
+__all__ = ["AttemptReview", "LectureInfo", "ResolvedReview", "ReviewItem", "SavedAttempt", "Storage",
            "load_secret"]

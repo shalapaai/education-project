@@ -4,6 +4,8 @@
 - Telegram ID не хранится: вместо него user_key = HMAC-SHA256(секрет, id). Секрет
   лежит вне базы (PSEUDONYM_SECRET в .env или файл рядом с базой), поэтому по одной
   базе ID не восстановить перебором.
+- Студент веб-интерфейса — случайный идентификатор сессии из cookie; в базе тоже только
+  HMAC от него (с префиксом «web:», чтобы не пересечься с числовыми Telegram ID).
 - Чтобы отправить студенту исправленную оценку (D3-3), нужен chat_id. Он хранится
   только в строке ожидающей проверки и стирается, когда проверка завершена.
 
@@ -146,6 +148,15 @@ class LectureInfo:
 
 
 @dataclass(frozen=True)
+class AttemptReview:
+    """Проверка попытки преподавателем — для студента в веб-интерфейсе."""
+
+    status: str  # pending | agreed | changed | commented
+    new_grade5: int | None
+    comment: str | None
+
+
+@dataclass(frozen=True)
 class SavedAttempt:
     attempt_id: int
     attempt_no: int
@@ -182,6 +193,18 @@ class Storage:
     def user_key(self, telegram_id: int) -> str:
         return hmac.new(self._secret, str(telegram_id).encode(), hashlib.sha256).hexdigest()[:32]
 
+    def web_user_key(self, session_id: str) -> str:
+        """Псевдоним студента веб-интерфейса (D5-9); сам идентификатор сессии не хранится."""
+        return hmac.new(self._secret, f"web:{session_id}".encode(),
+                        hashlib.sha256).hexdigest()[:32]
+
+    def ensure_web_user(self, session_id: str) -> str:
+        key = self.web_user_key(session_id)
+        self.conn.execute(
+            "INSERT INTO users (user_key, role, created_at) VALUES (?, 'student', ?) "
+            "ON CONFLICT (user_key) DO NOTHING", (key, _now()))
+        return key
+
     def ensure_user(self, telegram_id: int, role: str = "student") -> str:
         key = self.user_key(telegram_id)
         self.conn.execute(
@@ -208,6 +231,19 @@ class Storage:
             (user_key, question_id, cycle),
         ).fetchall()
         return [Evaluation.model_validate_json(r["data"]) for r in rows]
+
+    def cycle_reviews(
+        self, user_key: str, question_id: str, cycle: int
+    ) -> dict[int, AttemptReview]:
+        """Проверки попыток цикла: номер попытки → статус, оценка и комментарий."""
+        rows = self.conn.execute(
+            "SELECT a.attempt_no, r.status, r.new_grade5, r.comment FROM attempts a "
+            "JOIN teacher_reviews r ON r.attempt_id = a.id "
+            "WHERE a.user_key = ? AND a.question_id = ? AND a.cycle = ?",
+            (user_key, question_id, cycle),
+        ).fetchall()
+        return {r["attempt_no"]: AttemptReview(r["status"], r["new_grade5"], r["comment"])
+                for r in rows}
 
     def latest_cycle(self, user_key: str, question_id: str) -> tuple[int, list[Evaluation]] | None:
         """Последний цикл по вопросу с его попытками; None — студент ещё не отвечал."""

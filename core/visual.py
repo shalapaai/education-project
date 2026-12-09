@@ -83,7 +83,12 @@ def radar_png(
     ax.set_yticks([0.25, 0.5, 0.75, 1.0], labels=["", "0.5", "", "1"], fontsize=8,
                   color="#777777")
     ax.set_xticks(angles, labels=[CRITERIA_NAMES[k] for k in keys], fontsize=11)
-    ax.tick_params(axis="x", pad=20)  # подписи осей не наезжают на значение 1.00
+    ax.tick_params(axis="x", pad=12)
+    for label, angle in zip(ax.get_xticklabels(), angles, strict=True):
+        # боковые подписи — от края круга наружу, а не центром на нём
+        side = math.cos(math.pi / 2 - angle)
+        label.set_horizontalalignment("left" if side > 0.3 else "right" if side < -0.3
+                                      else "center")
     ax.spines["polar"].set_color("#cccccc")
     ax.grid(color="#dddddd")
 
@@ -99,8 +104,15 @@ def radar_png(
     outline(criteria, PROFILE_COLOR, "-", "стало" if previous else "ответ", fill=True)
     for angle, k in zip(angles, keys, strict=True):
         v = getattr(criteria, k)
-        ax.annotate(f"{v:.2f}", (angle, v), textcoords="offset points", xytext=(0, 6),
-                    ha="center", fontsize=9, color=PROFILE_COLOR, fontweight="bold")
+        # подпись — вдоль оси: снаружи точки, а у значений около 1 — внутри круга,
+        # иначе на боковых осях она наезжает на название критерия
+        screen = math.pi / 2 - angle  # с учётом offset и направления по часовой
+        width = abs(math.cos(screen))  # на боковых осях подпись шире по направлению сдвига
+        shift = -(12 + 10 * width) if v > 0.75 else 10 + 10 * width
+        ax.annotate(f"{v:.2f}", (angle, v), textcoords="offset points",
+                    xytext=(shift * math.cos(screen), shift * math.sin(screen)),
+                    ha="center", va="center", fontsize=9, color=PROFILE_COLOR,
+                    fontweight="bold")
 
     if previous is not None:
         ax.legend(loc="upper right", bbox_to_anchor=(1.15, 1.12), frameon=False)

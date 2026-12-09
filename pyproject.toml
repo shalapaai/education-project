@@ -45,6 +45,9 @@ dev = [
 [tool.setuptools.packages.find]
 include = ["core*", "bot*", "storage*", "api*"]
 
+[tool.setuptools.package-data]
+api = ["static/*"]  # веб-интерфейс (D5-9)
+
 [tool.ruff]
 line-length = 100
 target-version = "py312"
