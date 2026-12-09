@@ -9,6 +9,7 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient
 
 from api.app import create_app
+from core.formative import MAX_ATTEMPTS
 from storage import Storage
 
 ANSWER = "Хеш-таблица всегда работает за O(1), коллизий не бывает."
@@ -56,12 +57,13 @@ def test_session_cookie_is_set_once(db) -> None:
         assert "set-cookie" not in second.headers  # сессия уже есть — новую не заводим
 
 
-def test_three_attempts_then_reference(db) -> None:
-    c, fake = _client(db, PARTIAL, PARTIAL, PARTIAL, PARTIAL)
+def test_attempts_then_reference(db) -> None:
+    c, fake = _client(db, *[PARTIAL] * (MAX_ATTEMPTS + 1))
     with c:
         state = c.get(BASE).json()
         assert (state["cycle"], state["attempts"], state["final"]) == (1, [], False)
-        assert state["reference_answer"] is None
+        assert state["reference_answer"] is None and state["max_attempts"] == MAX_ATTEMPTS
+        assert state["question"]["requirements"] == QUESTION.requirements
 
         one = _answer(c, 1).json()
         assert [a["attempt"] for a in one["attempts"]] == [1] and not one["final"]
@@ -75,19 +77,21 @@ def test_three_attempts_then_reference(db) -> None:
         a2 = two["attempts"][1]
         assert a2["previous_score"] == a1["score"] and all(
             x["delta"] == 0 for x in a2["criteria"])
+        assert two["reference_answer"] is None
 
-        three = _answer(c, 1)
-        assert three.status_code == 200
-        final = three.json()
+        for _ in range(MAX_ATTEMPTS - 2):
+            last = _answer(c, 1)
+        assert last.status_code == 200
+        final = last.json()
         assert final["final"] and final["reference_answer"] == QUESTION.reference_answer.strip()
         assert final["question"]["progress"] == {
-            "attempts": 3, "max_attempts": 3, "final": True,
+            "attempts": MAX_ATTEMPTS, "max_attempts": MAX_ATTEMPTS, "final": True,
             "grade5": a1["grade5"], "score": a1["score"]}
 
         assert _answer(c, 1).status_code == 409  # цикл закончен
         again = _answer(c, final["next_cycle"]).json()  # «Пройти заново»
         assert again["cycle"] == 2 and len(again["attempts"]) == 1
-    assert len(fake.calls) == 4
+    assert len(fake.calls) == MAX_ATTEMPTS + 1
 
 
 def test_student_view_hides_teacher_data(db) -> None:

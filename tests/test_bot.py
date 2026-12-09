@@ -25,6 +25,7 @@ import core.pipeline
 from bot import student, teacher
 from bot.main import build_dispatcher
 from bot.render import bar, render_evaluation
+from core.formative import MAX_ATTEMPTS
 from core.models import LLMAssessment
 from core.questions import load_question
 from core.scoring import build_evaluation
@@ -183,9 +184,9 @@ def test_full_student_flow(setup) -> None:
     assert any(isinstance(r, DeleteMessage) for r in session.requests)
     last = session.requests[-1]
     assert isinstance(last, SendMessage) and last.text == card
-    assert "Попытка 1 из 3" in card and "Эталонный ответ" not in card  # эталон — не сразу
+    assert f"Попытка 1 из {MAX_ATTEMPTS}" in card and "Эталонный ответ" not in card  # эталон — не сразу
     retry = last.reply_markup.inline_keyboard[0][0]
-    assert retry.callback_data == "retry:hash_table" and "Попытка 2 из 3" in retry.text
+    assert retry.callback_data == "retry:hash_table" and f"Попытка 2 из {MAX_ATTEMPTS}" in retry.text
     assert any(isinstance(r, AnswerCallbackQuery) for r in session.requests)
 
 
@@ -229,30 +230,33 @@ def cycle_setup(monkeypatch, *answers: str, db: Storage | None = None):
     return bot, build_dispatcher({QUESTION.id: QUESTION}, db), session, fake_llm
 
 
-def test_three_attempts_show_progress_then_reference(monkeypatch) -> None:
+def test_attempts_show_progress_then_reference(monkeypatch) -> None:
+    levels = [0.2, 0.4, *[round(0.4 + 0.04 * k, 2) for k in range(1, MAX_ATTEMPTS - 1)]]
     bot, dp, session, fake_llm = cycle_setup(
-        monkeypatch, llm_answer(0.2, "Что такое коллизия?"), llm_answer(0.4), llm_answer(0.6))
+        monkeypatch, llm_answer(levels[0], "Что такое коллизия?"),
+        *[llm_answer(c) for c in levels[1:]])
     answer = "Хеш-функция считает индекс ячейки."
 
     async def scenario():
         await dp.feed_update(bot, cb_update(1, f"q:{QUESTION.id}"))
         await dp.feed_update(bot, msg_update(2, answer))
-        await dp.feed_update(bot, cb_update(3, "retry:hash_table"))
-        await dp.feed_update(bot, msg_update(4, answer))
-        await dp.feed_update(bot, cb_update(5, "retry:hash_table"))
-        await dp.feed_update(bot, msg_update(6, answer))
-        await dp.feed_update(bot, cb_update(7, "retry:hash_table"))  # попыток больше нет
+        for n in range(1, MAX_ATTEMPTS):
+            await dp.feed_update(bot, cb_update(10 + 2 * n, "retry:hash_table"))
+            await dp.feed_update(bot, msg_update(11 + 2 * n, answer))
+        await dp.feed_update(bot, cb_update(99, "retry:hash_table"))  # попыток больше нет
 
     asyncio.run(scenario())
     texts = session.texts()
-    assert len(fake_llm.calls) == 3
-    retry_prompt = next(t for t in texts if "Попытка 2 из 3." in t)
+    assert len(fake_llm.calls) == MAX_ATTEMPTS
+    retry_prompt = next(t for t in texts if f"Попытка 2 из {MAX_ATTEMPTS}." in t)
     assert "Что такое коллизия?" in retry_prompt  # наводящий вопрос прошлой попытки
     cards = [t for t in texts if t.startswith(("🔴", "🟡", "🟢"))]
-    assert len(cards) == 3
+    assert len(cards) == MAX_ATTEMPTS
     assert "Было → стало" not in cards[0]
     assert "Было → стало: <b>20 → 40</b> (+20)" in cards[1] and "▲+0.20" in cards[1]
-    assert "Попытка 3 из 3" in cards[2] and "40 → 60" in cards[2]
+    before, after = round(100 * levels[-2]), round(100 * levels[-1])
+    assert f"Попытка {MAX_ATTEMPTS} из {MAX_ATTEMPTS}" in cards[-1]
+    assert f"{before} → {after}" in cards[-1]
     assert all("Эталонный ответ" not in t for t in texts[:-1])
     assert "Эталонный ответ" in texts[-1] and "Попытки закончились" in texts[-1]
     restart = session.requests[-2].reply_markup.inline_keyboard[0][0]  # под эталоном
@@ -260,7 +264,7 @@ def test_three_attempts_show_progress_then_reference(monkeypatch) -> None:
     alert = session.requests[-1]
     assert isinstance(alert, AnswerCallbackQuery) and "уже пройден" in alert.text
     albums = [r for r in session.requests if isinstance(r, SendMediaGroup)]
-    assert len(albums) == 3
+    assert len(albums) == MAX_ATTEMPTS
 
 
 def test_full_answer_ends_cycle_early(monkeypatch) -> None:
@@ -303,6 +307,6 @@ def test_cycle_survives_bot_restart(monkeypatch, tmp_path) -> None:
 
     asyncio.run(second())
     texts = session.texts()
-    assert "Попытка 2 из 3." in texts[0] and "Что такое коллизия?" in texts[0]
+    assert f"Попытка 2 из {MAX_ATTEMPTS}." in texts[0] and "Что такое коллизия?" in texts[0]
     card = next(t for t in texts if t.startswith(("🔴", "🟡", "🟢")))
-    assert "Попытка 2 из 3" in card and "Было → стало: <b>20 → 50</b>" in card
+    assert f"Попытка 2 из {MAX_ATTEMPTS}" in card and "Было → стало: <b>20 → 50</b>" in card

@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from core.models import Criteria, Evaluation, Question, Verdict
 from core.scoring import scored_criteria
 
-MAX_ATTEMPTS = 3
+MAX_ATTEMPTS = 5  # было 3; больше попыток — больше шансов дойти до понимания
 
 
 class AttemptSummary(BaseModel):

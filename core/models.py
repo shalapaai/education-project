@@ -86,6 +86,8 @@ class Question(_Strict):
     title: str = Field(min_length=1, max_length=40)  # короткое название для кнопки в боте
     topic: str = Field(min_length=1)
     question: str = Field(min_length=1)
+    # что должно быть в ответе — пункты задания, которые видит студент (и оценщик)
+    requirements: list[str] = []
     bloom_target: BloomLevel
     material: str = Field(min_length=1)
     reference_answer: str = Field(min_length=1)

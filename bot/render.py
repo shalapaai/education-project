@@ -22,9 +22,14 @@ def bar(value: float, width: int = 5) -> str:
 
 
 def render_question(q: Question) -> str:
+    task = ""
+    if q.requirements:
+        task = ("<b>Что нужно написать в ответе:</b>\n"
+                + "\n".join(f"• {escape(r)}" for r in q.requirements) + "\n\n")
     return (
         f"<b>{escape(q.title)}</b>\n\n"
         f"{escape(q.question.strip())}\n\n"
+        f"{task}"
         "<i>Ответь своими словами одним сообщением. Важно объяснить, почему так, "
         "а не только назвать термины.</i>"
     )

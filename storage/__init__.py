@@ -2,6 +2,7 @@
 from storage.db import (
     AttemptReview,
     LectureInfo,
+    PracticeSetInfo,
     ResolvedReview,
     ReviewItem,
     SavedAttempt,
@@ -9,5 +10,5 @@ from storage.db import (
     load_secret,
 )
 
-__all__ = ["AttemptReview", "LectureInfo", "ResolvedReview", "ReviewItem", "SavedAttempt", "Storage",
-           "load_secret"]
+__all__ = ["AttemptReview", "LectureInfo", "PracticeSetInfo", "ResolvedReview", "ReviewItem",
+           "SavedAttempt", "Storage", "load_secret"]

@@ -14,6 +14,7 @@
 """
 import hashlib
 import hmac
+import json
 import logging
 import secrets
 import sqlite3
@@ -21,11 +22,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from core.models import Evaluation, LectureSource
+from core.models import Evaluation, LectureSource, Question
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 3  # 2: teacher_reviews.new_grade5 (D3-3); 3: лекции (D3-7)
+SCHEMA_VERSION = 4  # 2: teacher_reviews.new_grade5 (D3-3); 3: лекции (D3-7);
+                    # 4: самопроверка студента (D5-10)
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
     user_key   TEXT PRIMARY KEY,               -- HMAC от Telegram ID
@@ -84,7 +86,41 @@ CREATE TABLE IF NOT EXISTS lecture_chunks (
     PRIMARY KEY (lecture_id, idx)
 );
 
+-- Самопроверка (D5-10): вопросы, которые модель составила для одного студента по его
+-- лекции или открытым источникам. Отдельно от вопросов курса: не попадают в статистику,
+-- проверку и выгрузку преподавателя. Сам файл лекции не хранится — только фрагменты,
+-- на которых основаны вопросы (внутри Question.material).
+CREATE TABLE IF NOT EXISTS practice_sets (
+    id           INTEGER PRIMARY KEY,
+    user_key     TEXT NOT NULL REFERENCES users(user_key),
+    topic        TEXT NOT NULL,
+    source_kind  TEXT NOT NULL,                -- lecture | wiki | model
+    source_title TEXT NOT NULL,
+    links        TEXT NOT NULL DEFAULT '[]',   -- JSON: ссылки на открытые источники
+    created_at   TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS practice_questions (
+    set_id INTEGER NOT NULL REFERENCES practice_sets(id) ON DELETE CASCADE,
+    idx    INTEGER NOT NULL,                   -- номер вопроса в наборе, с 1
+    data   TEXT NOT NULL,                      -- Question целиком, JSON
+    PRIMARY KEY (set_id, idx)
+);
+
+CREATE TABLE IF NOT EXISTS practice_attempts (
+    id         INTEGER PRIMARY KEY,
+    set_id     INTEGER NOT NULL REFERENCES practice_sets(id) ON DELETE CASCADE,
+    idx        INTEGER NOT NULL,
+    cycle      INTEGER NOT NULL,
+    attempt_no INTEGER NOT NULL,
+    model      TEXT NOT NULL,
+    data       TEXT NOT NULL,                  -- Evaluation целиком, JSON
+    created_at TEXT NOT NULL,
+    UNIQUE (set_id, idx, cycle, attempt_no)
+);
+
 CREATE INDEX IF NOT EXISTS attempts_by_user ON attempts (user_key, question_id, cycle);
+CREATE INDEX IF NOT EXISTS practice_sets_by_user ON practice_sets (user_key);
 CREATE INDEX IF NOT EXISTS reviews_by_status ON teacher_reviews (status);
 """
 
@@ -154,6 +190,19 @@ class AttemptReview:
     status: str  # pending | agreed | changed | commented
     new_grade5: int | None
     comment: str | None
+
+
+@dataclass(frozen=True)
+class PracticeSetInfo:
+    """Набор самопроверки (D5-10)."""
+
+    set_id: int
+    topic: str
+    source_kind: str  # lecture | wiki | model
+    source_title: str
+    links: list[str]
+    created_at: str
+    questions: int
 
 
 @dataclass(frozen=True)
@@ -422,6 +471,94 @@ class Storage:
         return self.conn.execute(
             "SELECT COUNT(*) FROM teacher_reviews WHERE status = 'pending'"
         ).fetchone()[0]
+
+    # ------------------------------------------------------------------ самопроверка (D5-10)
+
+    def create_practice_set(
+        self, user_key: str, topic: str, source_kind: str, source_title: str,
+        links: list[str], questions: list[Question],
+    ) -> int:
+        with self._transaction():
+            set_id = self.conn.execute(
+                "INSERT INTO practice_sets (user_key, topic, source_kind, source_title, links, "
+                "created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (user_key, topic, source_kind, source_title, json.dumps(links), _now()),
+            ).lastrowid
+            self.conn.executemany(
+                "INSERT INTO practice_questions (set_id, idx, data) VALUES (?, ?, ?)",
+                [(set_id, i, q.model_dump_json()) for i, q in enumerate(questions, start=1)],
+            )
+        return set_id
+
+    def practice_sets(self, user_key: str) -> list[PracticeSetInfo]:
+        rows = self.conn.execute(
+            "SELECT s.*, (SELECT COUNT(*) FROM practice_questions q WHERE q.set_id = s.id) "
+            "AS questions FROM practice_sets s WHERE s.user_key = ? ORDER BY s.id DESC",
+            (user_key,),
+        ).fetchall()
+        return [self._practice_info(r) for r in rows]
+
+    def practice_set(
+        self, user_key: str, set_id: int
+    ) -> tuple[PracticeSetInfo, list[Question]] | None:
+        """Набор с вопросами; None — нет такого или он чужой."""
+        row = self.conn.execute(
+            "SELECT s.*, (SELECT COUNT(*) FROM practice_questions q WHERE q.set_id = s.id) "
+            "AS questions FROM practice_sets s WHERE s.id = ? AND s.user_key = ?",
+            (set_id, user_key),
+        ).fetchone()
+        if row is None:
+            return None
+        questions = self.conn.execute(
+            "SELECT data FROM practice_questions WHERE set_id = ? ORDER BY idx", (set_id,)
+        ).fetchall()
+        return (self._practice_info(row),
+                [Question.model_validate_json(q["data"]) for q in questions])
+
+    def practice_sets_today(self, user_key: str) -> int:
+        return self.conn.execute(
+            "SELECT COUNT(*) FROM practice_sets WHERE user_key = ? AND created_at >= ?",
+            (user_key, _now()[:10]),
+        ).fetchone()[0]
+
+    def delete_practice_set(self, user_key: str, set_id: int) -> bool:
+        return self.conn.execute(
+            "DELETE FROM practice_sets WHERE id = ? AND user_key = ?", (set_id, user_key)
+        ).rowcount > 0
+
+    def practice_next_cycle(self, set_id: int, idx: int) -> int:
+        row = self.conn.execute(
+            "SELECT MAX(cycle) FROM practice_attempts WHERE set_id = ? AND idx = ?",
+            (set_id, idx),
+        ).fetchone()
+        return (row[0] or 0) + 1
+
+    def practice_history(self, set_id: int, idx: int, cycle: int) -> list[Evaluation]:
+        rows = self.conn.execute(
+            "SELECT data FROM practice_attempts WHERE set_id = ? AND idx = ? AND cycle = ? "
+            "ORDER BY attempt_no", (set_id, idx, cycle),
+        ).fetchall()
+        return [Evaluation.model_validate_json(r["data"]) for r in rows]
+
+    def save_practice_attempt(
+        self, set_id: int, idx: int, cycle: int, evaluation: Evaluation, model: str
+    ) -> int:
+        with self._transaction():
+            attempt_no = self.conn.execute(
+                "SELECT COUNT(*) FROM practice_attempts WHERE set_id = ? AND idx = ? "
+                "AND cycle = ?", (set_id, idx, cycle),
+            ).fetchone()[0] + 1
+            self.conn.execute(
+                "INSERT INTO practice_attempts (set_id, idx, cycle, attempt_no, model, data, "
+                "created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (set_id, idx, cycle, attempt_no, model, evaluation.model_dump_json(), _now()),
+            )
+        return attempt_no
+
+    @staticmethod
+    def _practice_info(r: sqlite3.Row) -> PracticeSetInfo:
+        return PracticeSetInfo(r["id"], r["topic"], r["source_kind"], r["source_title"],
+                               json.loads(r["links"]), r["created_at"], r["questions"])
 
     def _transaction(self):
         return _Transaction(self.conn)

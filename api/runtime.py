@@ -35,9 +35,13 @@ class Runtime:
             raise HTTPException(404, f"Вопрос {question_id!r} не найден")
         return q
 
-    async def evaluate(self, q: Question, answer: str) -> Evaluation:
-        """Оценка через ядро; ошибки — в HTTP-коды. Лекции темы — из базы бота."""
-        lectures = self.db.lecture_sources(q.topic) if self.db is not None else ()
+    async def evaluate(self, q: Question, answer: str, course_lectures: bool = True) -> Evaluation:
+        """Оценка через ядро; ошибки — в HTTP-коды.
+
+        course_lectures — подмешать лекции преподавателя по теме (вопросы курса); у
+        самопроверки материал — только её собственный, чужие лекции не нужны."""
+        use = course_lectures and self.db is not None
+        lectures = self.db.lecture_sources(q.topic) if use else ()
         async with self.semaphore:
             try:
                 return await evaluate(q, answer, client=self.client,

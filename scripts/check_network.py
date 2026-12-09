@@ -65,6 +65,15 @@ def deepseek() -> str:
             f"{infos[0].get('total_balance', '?')} {infos[0].get('currency', '')}")
 
 
+def wikipedia() -> str:
+    """Самопроверка без лекции берёт материал из Википедии (D5-10); без неё — знания модели."""
+    from core.open_sources import USER_AGENT, WIKI_API
+    r = httpx.get(WIKI_API, params={"action": "query", "meta": "siteinfo", "format": "json"},
+                  headers={"User-Agent": USER_AGENT}, timeout=TIMEOUT)
+    r.raise_for_status()
+    return "доступна"
+
+
 def embeddings() -> str:
     """Модель эмбеддингов должна быть в локальном кеше — на защите не скачивать."""
     os.environ.setdefault("HF_HUB_OFFLINE", "1")
@@ -82,12 +91,15 @@ def embeddings() -> str:
 
 def main() -> int:
     results = [_check("Telegram", telegram), _check("DeepSeek", deepseek),
-               _check("Эмбеддинги", embeddings)]
+               _check("Эмбеддинги", embeddings),
+               _check("Википедия", wikipedia)]
     critical = results[:2]
     print()
     if all(critical):
         print("Можно запускать бота." + ("" if results[2] else
-                                          " Эмбеддинги недоступны — оценка будет без них."))
+                                          " Эмбеддинги недоступны — оценка будет без них.")
+              + ("" if results[3] else " Википедия недоступна — самопроверка без лекции "
+                 "пойдёт по знаниям модели."))
         return 0
     print("Бот на этой сети работать не будет — см. ❌ выше. Резервный план: видео (D5-5).")
     return 1

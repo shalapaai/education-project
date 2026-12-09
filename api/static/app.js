@@ -1,5 +1,5 @@
-// Веб-интерфейс студента (D5-9). Без сборки и зависимостей.
-// Весь текст от сервера (ответ студента, разбор модели) вставляется только через
+// Веб-интерфейс студента (D5-9, D5-10). Без сборки и зависимостей.
+// Весь текст от сервера (ответ студента, разбор модели, лекция) вставляется только через
 // textContent — никогда через innerHTML: модель цитирует ответ студента, это защита от XSS.
 "use strict";
 
@@ -16,6 +16,11 @@ const CONCEPT_GROUPS = [
   ["missing", "○ Не раскрыто"],
   ["wrong", "✕ Изложено неверно"],
 ];
+const SOURCE = {
+  lecture: { icon: "📄", text: "По вашей лекции" },
+  wiki: { icon: "🌐", text: "По открытым источникам" },
+  model: { icon: "🧠", text: "По общим знаниям модели" },
+};
 
 // ------------------------------------------------------------------ утилиты
 
@@ -36,17 +41,14 @@ function h(tag, props, ...children) {
 }
 
 async function api(path, options = {}) {
-  const response = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
-    credentials: "same-origin",
-    ...options,
-  });
+  const headers = typeof options.body === "string" ? { "Content-Type": "application/json" } : {};
+  const response = await fetch(path, { headers, credentials: "same-origin", ...options });
   let data = null;
   try { data = await response.json(); } catch { /* пустой ответ */ }
   if (!response.ok) {
     let message = `Ошибка ${response.status}`;
     if (data && typeof data.detail === "string") message = data.detail;
-    else if (response.status === 422) message = "Ответ не принят: проверьте длину текста.";
+    else if (response.status === 422) message = "Запрос не принят: проверьте введённые данные.";
     const error = new Error(message);
     error.status = response.status;
     throw error;
@@ -57,6 +59,22 @@ async function api(path, options = {}) {
 const fmt = (x, digits = 0) => Number(x).toFixed(digits);
 const signed = (x, digits = 0) => (x > 0 ? "+" : x < 0 ? "−" : "±") + Math.abs(x).toFixed(digits);
 const trendClass = (x) => (x > 0 ? "up" : x < 0 ? "down" : "");
+const enc = encodeURIComponent;
+const date = (iso) => new Date(iso).toLocaleDateString("ru-RU", { day: "numeric", month: "long" });
+
+/** Ссылка наружу — только на известный открытый источник. */
+function safeLink(url) {
+  return /^https:\/\/ru\.wikipedia\.org\/wiki\//.test(url)
+    ? h("a", { href: url, target: "_blank", rel: "noopener noreferrer" },
+      decodeURIComponent(url.split("/wiki/")[1]).replaceAll("_", " "))
+    : null;
+}
+
+function setNav(section) {
+  for (const link of document.querySelectorAll(".nav a")) {
+    link.setAttribute("aria-current", String(link.dataset.section === section));
+  }
+}
 
 function progressBadge(progress) {
   if (!progress) return h("span", { class: "badge" }, "Не начат");
@@ -68,33 +86,201 @@ function progressBadge(progress) {
     `Попытка ${progress.attempts} из ${progress.max_attempts} · оценка ${progress.grade5}`);
 }
 
-// ------------------------------------------------------------------ список вопросов
+function questionCard(q, href, meta) {
+  return h("a", { class: "qcard", href },
+    h("div", { class: "meta" }, meta),
+    h("h2", {}, q.title),
+    h("p", { class: "preview" }, q.question),
+    h("div", { class: "footer" }, progressBadge(q.progress)));
+}
 
-async function showList() {
-  document.title = "Формирующее оценивание";
+function sourceLine(set) {
+  const s = SOURCE[set.source_kind];
+  const links = set.links.map(safeLink).filter(Boolean);
+  return h("div", { class: "source" },
+    h("span", { class: `badge src-${set.source_kind}` }, `${s.icon} ${s.text}`),
+    h("span", { class: "muted small" }, set.source_title),
+    links.length ? h("span", { class: "small" }, "· ", links.flatMap((a, i) => (i ? [", ", a] : [a]))) : null);
+}
+
+// ------------------------------------------------------------------ вопросы курса
+
+async function showCourse() {
+  setNav("course");
+  document.title = "Вопросы курса — формирующее оценивание";
   const questions = await api("/api/web/questions");
   app.replaceChildren(
-    h("h1", {}, "Вопросы"),
+    h("h1", {}, "Вопросы курса"),
     h("p", { class: "intro muted" },
       "Ответьте своими словами. Система разберёт ответ по критериям, покажет, какие " +
-      "понятия раскрыты, и подскажет, что перечитать. На вопрос — до трёх попыток; " +
+      "понятия раскрыты, и подскажет, что перечитать. На каждый вопрос — несколько попыток; " +
       "эталонный ответ откроется, когда попытки закончатся или ответ будет полным."),
     h("div", { class: "grid" }, questions.map((q) =>
-      h("a", { class: "qcard", href: `#/q/${encodeURIComponent(q.id)}` },
-        h("div", { class: "meta" }, `${q.topic} · уровень: ${q.bloom_target}`),
-        h("h2", {}, q.title),
-        h("p", { class: "preview" }, q.question),
-        h("div", { class: "footer" }, progressBadge(q.progress)),
-      ))),
+      questionCard(q, `#/q/${enc(q.id)}`, `${q.topic} · уровень: ${q.bloom_target}`))),
   );
 }
 
-// ------------------------------------------------------------------ вопрос
+// ------------------------------------------------------------------ самопроверка
 
-const view = { state: null, selected: 0, draft: "", busy: false, error: "" };
+const create = { topic: "", count: "5", file: null, busy: false, error: "", started: 0 };
 
-async function showQuestion(id) {
-  view.state = await api(`/api/web/questions/${encodeURIComponent(id)}`);
+async function showPractice() {
+  setNav("practice");
+  document.title = "Самопроверка — формирующее оценивание";
+  const sets = await api("/api/web/practice");
+  renderPractice(sets);
+}
+
+function renderPractice(sets) {
+  app.replaceChildren(h("div", { class: "stack" },
+    h("h1", {}, "Самопроверка"),
+    h("p", { class: "intro muted" },
+      "Проверьте себя по любой теме. Приложите лекцию — модель изучит её и составит " +
+      "вопросы только по ней: за то, чего в лекции нет, балл не снижается. Без файла " +
+      "материал возьмётся из открытых источников (Википедия)."),
+    createForm(sets),
+    sets.length ? h("h2", { class: "section-title" }, "Мои наборы") : null,
+    sets.length ? h("div", { class: "grid" }, sets.map(setCard)) : null,
+  ));
+}
+
+function createForm(sets) {
+  const fileInput = h("input", {
+    id: "file", type: "file", accept: ".pdf,.docx,.txt", class: "visually-hidden",
+    disabled: create.busy,
+    onchange: (e) => { create.file = e.target.files[0] || null; renderPractice(sets); },
+  });
+  const timer = h("span", {}, "");
+  if (create.busy) {
+    const tick = () => {
+      if (!create.busy || !timer.isConnected) return;
+      timer.textContent = ` · ${Math.round((Date.now() - create.started) / 1000)} с`;
+      setTimeout(tick, 1000);
+    };
+    setTimeout(tick, 0);
+  }
+
+  async function submit(event) {
+    event.preventDefault();
+    if (create.busy) return;
+    if (!create.file && create.topic.trim().length < 2) {
+      create.error = "Укажите тему или приложите файл лекции.";
+      renderPractice(sets);
+      return;
+    }
+    const form = new FormData();
+    form.append("topic", create.topic.trim());
+    form.append("count", create.count);
+    if (create.file) form.append("file", create.file);
+    create.busy = true;
+    create.error = "";
+    create.started = Date.now();
+    renderPractice(sets);
+    const page = location.hash;
+    try {
+      const set = await api("/api/web/practice", { method: "POST", body: form });
+      create.topic = "";
+      create.file = null;
+      location.hash = `#/practice/${set.id}`;
+    } catch (error) {
+      create.error = error.message;
+    } finally {
+      create.busy = false;
+      if (location.hash === page) renderPractice(sets);
+    }
+  }
+
+  return h("form", { class: "panel form stack", onsubmit: submit },
+    h("div", {},
+      h("label", { for: "topic" }, "Тема"),
+      h("input", {
+        id: "topic", type: "text", maxlength: "120", value: create.topic,
+        placeholder: "Например: двоичное дерево поиска", disabled: create.busy,
+        oninput: (e) => { create.topic = e.target.value; },
+      }),
+      h("p", { class: "hint" }, "Если прикладываете лекцию, тему можно не писать — возьмём название файла.")),
+    h("div", {},
+      h("span", { class: "label" }, "Материал лекции (необязательно)"),
+      h("div", { class: "file-row" },
+        fileInput,
+        h("label", { for: "file", class: "btn secondary", "aria-disabled": String(create.busy) },
+          create.file ? "Выбрать другой файл" : "Приложить файл"),
+        create.file
+          ? h("span", { class: "file-name" }, `📄 ${create.file.name} · ${Math.max(1, Math.round(create.file.size / 1024))} КБ`,
+            h("button", {
+              type: "button", class: "link-btn", disabled: create.busy,
+              onclick: () => { create.file = null; renderPractice(sets); },
+            }, "убрать"))
+          : h("span", { class: "muted small" }, "PDF, DOCX или TXT до 10 МБ")),
+      h("p", { class: "hint" },
+        "Без файла вопросы составятся по Википедии, а если она недоступна — по общим " +
+        "знаниям модели (тогда сверяйтесь с учебником).")),
+    h("div", { class: "form-foot" },
+      h("label", { class: "inline" }, "Вопросов: ",
+        h("select", {
+          disabled: create.busy, onchange: (e) => { create.count = e.target.value; },
+        }, ["3", "4", "5", "6", "7"].map((n) =>
+          h("option", { value: n, selected: n === create.count }, n)))),
+      create.busy
+        ? h("div", { class: "loading", role: "status" }, h("span", { class: "spinner" }),
+          h("span", { class: "muted small" },
+            create.file ? "Изучаю лекцию и составляю вопросы — обычно 20–60 секунд"
+              : "Ищу материал и составляю вопросы — обычно 20–60 секунд", timer))
+        : null,
+      h("button", { class: "btn", type: "submit", disabled: create.busy },
+        create.busy ? "Составляю…" : "Составить вопросы")),
+    create.error ? h("p", { class: "error", role: "alert" }, create.error) : null,
+  );
+}
+
+function setCard(set) {
+  const s = SOURCE[set.source_kind];
+  return h("a", { class: "qcard", href: `#/practice/${set.id}` },
+    h("div", { class: "meta" }, `${s.icon} ${s.text} · ${date(set.created_at)}`),
+    h("h2", {}, set.topic),
+    h("p", { class: "preview" }, set.source_title),
+    h("div", { class: "footer" },
+      h("span", { class: `badge ${set.done === set.questions ? "good" : set.started ? "accent" : ""}` },
+        `Пройдено ${set.done} из ${set.questions}`)));
+}
+
+async function showSet(setId) {
+  setNav("practice");
+  const set = await api(`/api/web/practice/${enc(setId)}`);
+  document.title = `${set.topic} — самопроверка`;
+  app.replaceChildren(h("div", { class: "stack" },
+    h("a", { class: "back", href: "#/practice" }, "← Самопроверка"),
+    h("div", { class: "qhead" },
+      h("h1", {}, set.topic),
+      h("div", { class: "meta" }, `${set.questions} вопросов · составлено ${date(set.created_at)}`)),
+    sourceLine(set),
+    set.source_kind === "model" ? h("div", { class: "note warn" },
+      h("b", {}, "Открытые источники не нашлись"),
+      "Вопросы и эталоны составлены по общим знаниям модели. Модель может ошибаться — " +
+      "важное сверяйте с учебником или лекцией.") : null,
+    h("div", { class: "grid" }, set.items.map((q) =>
+      questionCard(q, `#/practice/${set.id}/q/${q.id}`, `Вопрос ${q.id} · уровень: ${q.bloom_target}`))),
+    h("div", { class: "actions" },
+      h("button", {
+        class: "btn danger", type: "button",
+        onclick: async () => {
+          if (!confirm(`Удалить набор «${set.topic}» вместе с ответами?`)) return;
+          await api(`/api/web/practice/${set.id}`, { method: "DELETE" });
+          location.hash = "#/practice";
+        },
+      }, "Удалить набор")),
+  ));
+}
+
+// ------------------------------------------------------------------ вопрос (общий экран)
+
+const view = { state: null, base: "", back: null, source: null, selected: 0, draft: "", busy: false, error: "" };
+
+async function showQuestion(base, back, set = null) {
+  view.state = await api(base);
+  view.base = base;
+  view.back = back;
+  view.source = set;
   view.selected = view.state.attempts.length;
   view.draft = lastAnswer();
   view.error = "";
@@ -112,11 +298,16 @@ function renderQuestion() {
   document.title = `${q.title} — формирующее оценивание`;
   const attempt = s.attempts[view.selected - 1];
   app.replaceChildren(h("div", { class: "stack" },
-    h("a", { class: "back", href: "#/" }, "← Все вопросы"),
+    h("a", { class: "back", href: view.back.href }, `← ${view.back.label}`),
     h("div", { class: "qhead" },
       h("h1", {}, q.title),
       h("div", { class: "meta" }, `${q.topic} · ожидаемый уровень по Блуму: ${q.bloom_target}`)),
-    h("section", { class: "panel" }, h("p", { class: "question-text" }, q.question)),
+    view.source ? sourceLine(view.source) : null,
+    h("section", { class: "panel stack" },
+      h("p", { class: "question-text" }, q.question),
+      q.requirements.length ? h("div", { class: "task" },
+        h("h3", {}, "Что нужно написать в ответе"),
+        h("ul", {}, q.requirements.map((r) => h("li", {}, r)))) : null),
     s.attempts.length ? stepper(s) : null,
     attempt ? resultCard(attempt) : null,
     s.final ? referenceBlock(s) : answerForm(s),
@@ -171,12 +362,12 @@ function resultCard(a) {
         h("li", {}, h("blockquote", {}, `«${m.quote}»`), h("p", { class: "small" }, m.explanation))))) : null,
     h("div", { class: "stack" }, h("h2", {}, "Разбор"), h("p", {}, a.feedback)),
     a.reread.length ? h("div", { class: "stack" },
-      h("h2", {}, "Перечитайте в лекции"),
+      h("h2", {}, "Перечитайте в материале"),
       h("ul", { class: "list" }, a.reread.map((r) =>
         h("li", {},
           h("div", { class: "small muted" },
             (r.about.length > 1 ? "Понятия: " : "Понятие: ") + r.about.join(", ") +
-              (r.source ? ` · из лекции «${r.source}»` : "")),
+            (r.source ? ` · ${r.source}` : "")),
           h("blockquote", {}, r.text))))) : null,
   );
 }
@@ -228,6 +419,7 @@ function reviewNote(review) {
 function answerForm(s) {
   const n = s.attempts.length + 1;
   const last = s.attempts[s.attempts.length - 1];
+  const counter = h("span", {}, `${view.draft.length} симв.`);
   const textarea = h("textarea", {
     id: "answer", name: "answer", maxlength: "20000", required: true,
     placeholder: "Объясните своими словами…",
@@ -235,7 +427,6 @@ function answerForm(s) {
     onkeydown: (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) submit(); },
   });
   textarea.value = view.draft;
-  const counter = h("span", { class: "small muted" }, `${view.draft.length} симв.`);
   const button = h("button", { class: "btn", type: "submit", disabled: view.busy },
     view.busy ? "Проверяю…" : "Отправить на проверку");
 
@@ -252,7 +443,7 @@ function answerForm(s) {
     renderQuestion();
     const page = location.hash;
     try {
-      view.state = await api(`/api/web/questions/${encodeURIComponent(s.question.id)}/answer`, {
+      view.state = await api(`${view.base}/answer`, {
         method: "POST", body: JSON.stringify({ answer: view.draft, cycle: s.cycle }),
       });
       view.selected = view.state.attempts.length;
@@ -260,7 +451,7 @@ function answerForm(s) {
     } catch (error) {
       view.error = error.message;
       if (error.status === 409) {  // страница устарела — подтянем актуальное состояние
-        view.state = await api(`/api/web/questions/${encodeURIComponent(s.question.id)}`);
+        view.state = await api(view.base);
         view.selected = view.state.attempts.length;
       }
     } finally {
@@ -310,22 +501,37 @@ function referenceBlock(s) {
           renderQuestion();
         },
       }, "Пройти вопрос заново"),
-      h("a", { class: "btn secondary", href: "#/" }, "К другим вопросам")),
+      h("a", { class: "btn secondary", href: view.back.href }, `← ${view.back.label}`)),
   );
 }
 
 // ------------------------------------------------------------------ маршрутизация
 
 async function route() {
-  const match = location.hash.match(/^#\/q\/(.+)$/);
+  const hash = location.hash || "#/";
+  let m;
   try {
-    if (match) await showQuestion(decodeURIComponent(match[1]));
-    else await showList();
+    if ((m = hash.match(/^#\/q\/([^/]+)$/))) {
+      setNav("course");
+      await showQuestion(`/api/web/questions/${enc(decodeURIComponent(m[1]))}`,
+        { href: "#/", label: "Вопросы курса" });
+    } else if ((m = hash.match(/^#\/practice\/(\d+)\/q\/(\d+)$/))) {
+      setNav("practice");
+      const set = await api(`/api/web/practice/${m[1]}`);
+      await showQuestion(`/api/web/practice/${m[1]}/questions/${m[2]}`,
+        { href: `#/practice/${m[1]}`, label: set.topic }, set);
+    } else if ((m = hash.match(/^#\/practice\/(\d+)$/))) {
+      await showSet(m[1]);
+    } else if (hash === "#/practice") {
+      await showPractice();
+    } else {
+      await showCourse();
+    }
   } catch (error) {
     app.replaceChildren(h("div", { class: "panel stack" },
-      h("h2", {}, error.status === 404 ? "Не нашёл такой вопрос" : "Не удалось загрузить страницу"),
+      h("h2", {}, error.status === 404 ? "Не нашёл такую страницу" : "Не удалось загрузить страницу"),
       h("p", { class: "muted" }, error.message),
-      h("a", { href: "#/" }, "← К списку вопросов")));
+      h("a", { href: "#/" }, "← На главную")));
   }
   window.scrollTo(0, 0);
 }

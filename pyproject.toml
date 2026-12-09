@@ -35,11 +35,13 @@ embeddings = [
 api = [
     "fastapi>=0.115",
     "uvicorn>=0.30",
+    "python-multipart>=0.0.9",  # загрузка лекции в самопроверке (D5-10)
 ]
 dev = [
     "pytest>=8",
     "ruff>=0.6",
     "fastapi>=0.115",  # тесты API
+    "python-multipart>=0.0.9",
 ]
 
 [tool.setuptools.packages.find]
