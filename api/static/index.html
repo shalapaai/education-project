@@ -6,14 +6,22 @@
   <title>Формирующее оценивание</title>
   <meta name="color-scheme" content="light dark">
   <link rel="stylesheet" href="/static/style.css">
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23257de0'/><path d='M9 17l5 5 9-11' stroke='white' stroke-width='3.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
+  <link rel="preload" href="/static/fonts/golos-text-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/static/fonts/unbounded-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'><rect width='40' height='40' rx='11' fill='%230f1b2d'/><path d='M13 12L27 17M13 12L19 29M27 17L19 29' stroke='%23ffffff' stroke-opacity='.45' stroke-width='2'/><circle cx='13' cy='12' r='4' fill='%23e8692f'/><circle cx='27' cy='17' r='3.2' fill='%23f5f6f8'/><circle cx='19' cy='29' r='4.6' fill='none' stroke='%23e8692f' stroke-width='2.4'/></svg>">
   <script src="/static/app.js" defer></script>
 </head>
 <body>
   <header class="topbar">
     <div class="topbar-inner">
     <a class="brand" href="#/">
-      <span class="brand-mark" aria-hidden="true">✓</span>
+      <svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true">
+        <rect width="40" height="40" rx="11" fill="#0f1b2d"/>
+        <path d="M13 12L27 17M13 12L19 29M27 17L19 29" stroke="#ffffff" stroke-opacity=".45" stroke-width="2"/>
+        <circle cx="13" cy="12" r="4" fill="#e8692f"/>
+        <circle cx="27" cy="17" r="3.2" fill="#f5f6f8"/>
+        <circle cx="19" cy="29" r="4.6" fill="none" stroke="#e8692f" stroke-width="2.4"/>
+      </svg>
       <span>
         <span class="brand-title">Формирующее оценивание</span>
         <span class="brand-sub">Алгоритмы и структуры данных</span>

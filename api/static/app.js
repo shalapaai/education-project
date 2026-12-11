@@ -103,6 +103,15 @@ function sourceLine(set) {
     links.length ? h("span", { class: "small" }, "· ", links.flatMap((a, i) => (i ? [", ", a] : [a]))) : null);
 }
 
+/** Обложка раздела (D5-14): заголовок, пояснение и, если нужно, кнопка справа. */
+function hero(title, intro, action = null) {
+  return h("header", { class: "hero" },
+    h("div", { class: "hero-text" },
+      h("h1", {}, title),
+      intro ? h("p", { class: "hero-intro" }, intro) : null),
+    action);
+}
+
 // ------------------------------------------------------------------ вопросы курса
 
 async function showCourse() {
@@ -118,19 +127,18 @@ async function showCourse() {
     section.items.push(q);
   }
   app.replaceChildren(h("div", {},  // h() пропускает null; replaceChildren вывел бы «null»
-    h("h1", {}, "Вопросы курса"),
-    me.role === "teacher" ? h("div", { class: "note info", style: "margin-top: 12px" },
-      "Вы вошли как преподаватель: здесь общий курс и ваши опубликованные вопросы. Ваши ответы " +
-      "не попадают в статистику и очередь проверки. Добавить вопрос — в разделе ",
-      h("a", { href: "#/teach" }, "«Мои курсы»"), ".") : null,
-    me.role === "student" && !me.group_id ? h("div", { class: "note warn", style: "margin-top: 12px" },
-      h("b", {}, "Группа не выбрана"),
-      "Сейчас видны только вопросы для всех студентов. Укажите группу в ",
-      h("a", { href: "#/profile" }, "профиле"), " — появятся вопросы, которые преподаватель адресовал ей.") : null,
-    h("p", { class: "intro muted" },
+    hero("Вопросы курса",
       "Ответьте своими словами. Система разберёт ответ по критериям, покажет, какие " +
       "понятия раскрыты, и подскажет, что перечитать. На каждый вопрос — несколько попыток; " +
       "эталонный ответ откроется, когда попытки закончатся или ответ будет полным."),
+    me.role === "teacher" ? h("div", { class: "note info", style: "margin-top: 18px" },
+      "Вы вошли как преподаватель: здесь общий курс и ваши опубликованные вопросы. Ваши ответы " +
+      "не попадают в статистику и очередь проверки. Добавить вопрос — в разделе ",
+      h("a", { href: "#/teach" }, "«Мои курсы»"), ".") : null,
+    me.role === "student" && !me.group_id ? h("div", { class: "note warn", style: "margin-top: 18px" },
+      h("b", {}, "Группа не выбрана"),
+      "Сейчас видны только вопросы для всех студентов. Укажите группу в ",
+      h("a", { href: "#/profile" }, "профиле"), " — появятся вопросы, которые преподаватель адресовал ей.") : null,
     sections.map((s) => h("section", { class: "course-section stack" },
       h("div", { class: "course-head" },
         h("h2", {}, s.course ? s.course.title : "Общий курс"),
@@ -156,8 +164,7 @@ async function showPractice() {
 
 function renderPractice(sets) {
   app.replaceChildren(h("div", { class: "stack" },
-    h("h1", {}, "Самопроверка"),
-    h("p", { class: "intro muted" },
+    hero("Самопроверка",
       "Проверьте себя по любой теме. Приложите лекцию — модель изучит её и составит " +
       "вопросы только по ней: за то, чего в лекции нет, балл не снижается. Без файла " +
       "материал возьмётся из открытых источников (Википедия)."),
@@ -621,8 +628,14 @@ function showLogin() {
     }), label);
   const student = auth.role === "student";
 
-  app.replaceChildren(h("div", { class: "auth" },
-    h("form", { class: "panel form stack", onsubmit: submit },
+  app.replaceChildren(h("div", { class: "auth-wrap" },
+    h("aside", { class: "auth-hero", "aria-hidden": "true" },
+      h("h2", {}, "Проверьте, насколько поняли тему"),
+      h("ul", { class: "auth-points" },
+        h("li", {}, "Ответ своими словами — разбор по критериям за секунды"),
+        h("li", {}, "Какие понятия раскрыты и что перечитать"),
+        h("li", {}, "Несколько попыток с подсказками вместо готового ответа"))),
+    h("div", { class: "auth" }, h("form", { class: "panel form stack", onsubmit: submit },
       h("h1", {}, register ? "Регистрация" : "Вход"),
       h("p", { class: "muted" }, register
         ? "Студент выбирает свою группу и видит вопросы, адресованные ей. Преподавателю нужен код приглашения."
@@ -664,7 +677,7 @@ function showLogin() {
           type: "button", class: "link-btn", disabled: auth.busy,
           onclick: () => { auth.mode = register ? "login" : "register"; auth.error = ""; showLogin(); },
         }, register ? "Войти" : "Зарегистрироваться")),
-    )));
+    ))));
   if (!auth.busy && !register) {
     queueMicrotask(() => document.getElementById(auth.login ? "password" : "login")?.focus());
   }
@@ -773,14 +786,12 @@ async function showTeach() {
     h("div", { class: "trow-main" }, h("div", { class: "trow-title" }, title), h("div", { class: "small muted" }, sub)),
     h("div", { class: "small muted trow-stat" }, stat), badge);
   app.replaceChildren(h("div", { class: "stack" },
-    h("div", { class: "page-head" },
-      h("h1", {}, "Мои курсы"),
-      h("a", { class: "btn", href: "#/teach/c/new" }, "+ Новый курс")),
-    h("p", { class: "intro muted" },
+    hero("Мои курсы",
       "Вопросы живут в курсах; ваши курсы видите только вы. Выберите для курса группы — его " +
       "вопросы увидят только они, а отдельный вопрос можно адресовать другим группам. Курс без " +
       "групп открыт всем студентам, в том числе в Telegram-боте. Статистика, проверка спорных " +
-      "ответов и выгрузка оценок — в Telegram-боте."),
+      "ответов и выгрузка оценок — в Telegram-боте.",
+      h("a", { class: "btn", href: "#/teach/c/new" }, "+ Новый курс")),
     takeFlash(),
     tc.courses.length ? null : h("div", { class: "note info" }, h("b", {}, "Курсов пока нет"),
       "Создайте курс и выберите группы, затем добавьте вопросы вручную или попросите модель составить черновики."),
@@ -1065,8 +1076,7 @@ async function showGroups() {
   document.title = "Учебные группы — формирующее оценивание";
   await loadTeach();
   app.replaceChildren(h("div", { class: "stack" },
-    h("h1", {}, "Учебные группы"),
-    h("p", { class: "intro muted" },
+    hero("Учебные группы",
       "Список групп общий для всех преподавателей. Студент выбирает свою группу при регистрации " +
       "или в профиле. Курсы и отдельные вопросы можно адресовать группам."),
     takeFlash(),
