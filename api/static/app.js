@@ -153,7 +153,7 @@ async function showCourse() {
 
 // ------------------------------------------------------------------ самопроверка
 
-const create = { topic: "", count: "5", file: null, busy: false, error: "", started: 0 };
+const create = { topic: "", count: "3", file: null, busy: false, error: "", started: 0 };
 
 async function showPractice() {
   setNav("practice");
@@ -249,7 +249,7 @@ function createForm(sets) {
       h("label", { class: "inline" }, "Вопросов: ",
         h("select", {
           disabled: create.busy, onchange: (e) => { create.count = e.target.value; },
-        }, ["3", "4", "5", "6", "7"].map((n) =>
+        }, ["1", "2", "3", "4"].map((n) =>
           h("option", { value: n, selected: n === create.count }, n)))),
       create.busy
         ? h("div", { class: "loading", role: "status" }, h("span", { class: "spinner" }),
@@ -936,7 +936,7 @@ function genForm(course, rows) {
       h("div", { class: "form-foot" },
         h("label", { class: "inline" }, "Вопросов: ",
           h("select", { disabled: gen.busy, onchange: (e) => { gen.count = e.target.value; } },
-            ["3", "4", "5", "6", "7"].map((n) => h("option", { value: n, selected: n === gen.count }, n)))),
+            ["1", "2", "3", "4"].map((n) => h("option", { value: n, selected: n === gen.count }, n)))),
         gen.busy ? h("div", { class: "loading", role: "status" }, h("span", { class: "spinner" }),
           h("span", { class: "muted small" }, "Составляю вопросы — обычно 20–60 секунд", timer)) : null,
         h("button", { class: "btn", type: "submit", disabled: gen.busy }, gen.busy ? "Составляю…" : "Составить черновики")),

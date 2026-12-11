@@ -115,7 +115,8 @@ def test_bad_requests(db, monkeypatch) -> None:
     c, fake = _client(db)
     with c:
         assert c.post("/api/web/practice", data={"topic": " "}).status_code == 422
-        assert c.post("/api/web/practice", data={"topic": "Стек", "count": "20"}).status_code == 422
+        assert c.post("/api/web/practice", data={"topic": "Стек", "count": "5"}).status_code == 422
+        assert c.post("/api/web/practice", data={"topic": "Стек", "count": "0"}).status_code == 422
         bad = _upload(c, name="lecture.exe")
         assert bad.status_code == 422 and "Поддерживаются PDF" in bad.json()["detail"]
         monkeypatch.setattr(web, "MAX_FILE_BYTES", 10)

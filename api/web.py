@@ -447,7 +447,7 @@ async def create_practice(
     rt: RuntimeDep,
     key: UserDep,
     topic: Annotated[str, Form(max_length=MAX_TOPIC_CHARS)] = "",
-    count: Annotated[int, Form(ge=MIN_QUESTIONS, le=MAX_QUESTIONS)] = 5,
+    count: Annotated[int, Form(ge=MIN_QUESTIONS, le=MAX_QUESTIONS)] = 3,
     file: Annotated[UploadFile | None, File()] = None,
 ) -> PracticeSetView:
     """Набор вопросов для самопроверки: по лекции студента или по открытым источникам."""

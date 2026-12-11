@@ -29,7 +29,7 @@ from core.models import BLOOM_ORDER, NEW_MISCONCEPTION, Question
 
 log = logging.getLogger(__name__)
 
-MIN_QUESTIONS, MAX_QUESTIONS = 3, 7
+MIN_QUESTIONS, MAX_QUESTIONS = 1, 4  # больше 4 за раз не нужно (владелец, D5-14)
 SECTION_CHARS = 1200  # размер нумерованного фрагмента материала
 MAX_PLAN_CHARS = 24_000  # сколько материала видит модель при планировании (~8 тыс. токенов)
 MAX_QUESTION_CHARS = 6_000  # сколько материала уходит в один вопрос
@@ -265,7 +265,7 @@ def to_question(data: dict[str, Any], qid: str, topic: str, material: str,
 
 
 async def generate_questions(
-    topic: str, material: str | None = None, count: int = 5,
+    topic: str, material: str | None = None, count: int = 3,
     client: AsyncOpenAI | None = None,
 ) -> list[Question]:
     """Вопросы с рубрикой по теме. material=None — по общим знаниям модели.

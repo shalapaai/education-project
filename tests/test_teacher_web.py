@@ -159,4 +159,6 @@ def test_drafts_from_lecture(db) -> None:
         assert detail["data"]["concepts"][0]["id"] == "lifo"
         assert c.post(f"{T}/generate", data={"topic": " ", "course_id": str(course)}
                       ).status_code == 422
+        too_many = {"topic": "Стек", "count": "5", "course_id": str(course)}
+        assert c.post(f"{T}/generate", data=too_many).status_code == 422  # не больше 4
     assert db.published_questions() == {}  # без проверки преподавателем студенты не видят
