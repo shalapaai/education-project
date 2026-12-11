@@ -353,3 +353,25 @@ def test_group_question_is_not_in_bot_menu(env) -> None:
     forged = run(cb(2, STUDENT, "q:qgroup"))  # кнопку подделали — вопрос не откроется
     assert any(isinstance(r, AnswerCallbackQuery) and "больше нет" in r.text for r in forged)
     assert "Понятия:" in sent(run(cb(3, TEACHER, "t:q:qgroup")))[-1].text  # статистика — по всем
+
+
+def test_teacher_can_try_group_question_student_cannot(env) -> None:
+    """D5-12: в Telegram группа студента неизвестна — вопрос для группы ему не виден,
+    а преподаватель в режиме студента проходит любой опубликованный вопрос."""
+    run, db = env
+    group = db.create_group("ИВТ-21", None)
+    course = db.create_course("Курс группы", "", None, [group.group_id])
+    q = QUESTION.model_copy(update={"id": "group_q", "title": "Вопрос группе"})
+    db.add_course_question(q, "manual", None, course, status="published")
+
+    def titles(m: SendMessage) -> list[str]:
+        return [b.text for row in m.reply_markup.inline_keyboard for b in row]
+
+    assert "Вопрос группе" in titles(sent(run(cb(1, TEACHER, "menu")))[-1])
+    picked = sent(run(cb(2, TEACHER, "q:group_q")))
+    assert picked and "Вопрос группе" in picked[-1].text
+
+    assert "Вопрос группе" not in titles(sent(run(msg(3, STUDENT, "/start")))[-1])
+    answered = run(cb(4, STUDENT, "q:group_q"))
+    alert = next(r for r in answered if isinstance(r, AnswerCallbackQuery))
+    assert alert.text == "Этого вопроса больше нет" and not sent(answered)

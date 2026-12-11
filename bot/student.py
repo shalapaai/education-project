@@ -18,6 +18,7 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     InputMediaPhoto,
     Message,
+    User,
 )
 from aiogram.utils.chat_action import ChatActionSender
 from openai import OpenAIError
@@ -60,9 +61,12 @@ def after_result_keyboard(question_id: str, next_attempt: int | None) -> InlineK
     ]])
 
 
+def is_teacher_user(user: User | None) -> bool:
+    return user is not None and get_settings().is_teacher(user.id, user.username)
+
+
 def is_teacher(message_or_query: Message | CallbackQuery) -> bool:
-    user = message_or_query.from_user
-    return get_settings().is_teacher(user.id, user.username)
+    return is_teacher_user(message_or_query.from_user)
 
 
 def user_key(db: Storage, event: Message | CallbackQuery) -> str:

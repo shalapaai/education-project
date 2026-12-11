@@ -25,10 +25,15 @@ def build_dispatcher(questions: dict[str, Question], db: Storage) -> Dispatcher:
         каждое обновление: веб и бот — разные процессы, а база общая.
 
         questions — все (поиск по id, статистика преподавателя); open_questions — меню
-        студента: в Telegram группа неизвестна, поэтому только вопросы для всех (D5-12)."""
+        студента: в Telegram группа неизвестна, поэтому только вопросы для всех (D5-12).
+        Преподаватель в режиме студента проходит любой вопрос, в том числе адресованный
+        группам."""
         data["questions"] = {**questions, **db.published_questions()}
-        data["open_questions"] = {**questions, **{i.question.id: i.question
-                                                  for i in db.visible_questions(None)}}
+        if student.is_teacher_user(data.get("event_from_user")):
+            data["open_questions"] = data["questions"]
+        else:
+            data["open_questions"] = {**questions, **{i.question.id: i.question
+                                                      for i in db.visible_questions(None)}}
         return await handler(event, data)
 
     dp.include_router(teacher.router)  # раньше студенческого: пропускает только преподавателей
