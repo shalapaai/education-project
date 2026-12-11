@@ -9,6 +9,8 @@
   история не теряется: учётная запись получает тот же псевдоним.
 - Подбор пароля: после MAX_FAILED ошибок подряд по логину вход закрыт на LOCK_SECONDS.
 - Логин в попытки и выгрузку не попадает: там, как и раньше, только псевдоним user_key.
+- ФИО и группа (D5-12): указываются при регистрации, меняются в профиле. По группе
+  студенту показываются вопросы, которые преподаватель ей адресовал.
 """
 import asyncio
 import hashlib
@@ -31,6 +33,7 @@ SESSION_DAYS = 30
 TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{32,64}$")
 LOGIN_RE = re.compile(r"^[A-Za-z0-9._-]{3,32}$")
 MIN_PASSWORD, MAX_PASSWORD = 8, 128
+MIN_NAME, MAX_NAME = 2, 100
 MAX_FAILED = 5
 LOCK_SECONDS = 5 * 60
 SCRYPT_N, SCRYPT_R, SCRYPT_P = 2**14, 8, 1  # ~16 МБ памяти и ~50 мс на проверку
@@ -72,6 +75,19 @@ _DUMMY_HASH = hash_password(secrets.token_hex(8))
 class Me(BaseModel):
     login: str
     role: Role
+    full_name: str
+    group_id: int | None
+    group: str | None  # название группы студента
+
+    @classmethod
+    def of(cls, a: Account) -> "Me":
+        return cls(login=a.login, role=a.role, full_name=a.full_name, group_id=a.group_id,
+                   group=a.group)
+
+
+class GroupOption(BaseModel):
+    id: int
+    name: str
 
 
 class Credentials(BaseModel):
@@ -79,7 +95,12 @@ class Credentials(BaseModel):
     password: str = Field(max_length=MAX_PASSWORD)
 
 
-class Registration(Credentials):
+class Profile(BaseModel):
+    full_name: str = Field(default="", max_length=MAX_NAME)
+    group_id: int | None = None  # только у студента
+
+
+class Registration(Credentials, Profile):
     role: Role = "student"
     teacher_code: str = Field(default="", max_length=128)
 
@@ -125,7 +146,24 @@ def _start_session(rt: Runtime, response: Response, account: Account) -> Me:
                                 expires.isoformat(timespec="seconds"))
     response.set_cookie(AUTH_COOKIE, token, max_age=SESSION_DAYS * 24 * 3600, httponly=True,
                         samesite="lax", path="/")
-    return Me(login=account.login, role=account.role)
+    return Me.of(account)
+
+
+def _clean_profile(rt: Runtime, role: str, body: Profile) -> tuple[str, int | None]:
+    """ФИО и группа из формы; ошибки — 422 с понятным текстом."""
+    name = " ".join(body.full_name.split())
+    if len(name) < MIN_NAME:
+        raise HTTPException(422, "Укажите имя и фамилию — так вас увидит преподаватель")
+    if role != "student":
+        return name, None
+    groups = rt.storage().groups()
+    if body.group_id is None:
+        if groups:
+            raise HTTPException(422, "Выберите свою группу")
+        return name, None
+    if body.group_id not in {g.group_id for g in groups}:
+        raise HTTPException(422, "Такой группы нет — выберите из списка")
+    return name, body.group_id
 
 
 def _locked(rt: Runtime, login: str) -> bool:
@@ -140,7 +178,20 @@ def _locked(rt: Runtime, login: str) -> bool:
 
 @router.get("/me", response_model=Me, responses={401: {"description": "Не выполнен вход"}})
 async def me(account: AccountDep) -> Me:
-    return Me(login=account.login, role=account.role)
+    return Me.of(account)
+
+
+@router.put("/me", response_model=Me, responses={422: {"description": "Нет ФИО или группы"}})
+async def update_me(body: Profile, rt: RuntimeDep, account: AccountDep) -> Me:
+    """Профиль: ФИО и группа студента (D5-12)."""
+    name, group_id = _clean_profile(rt, account.role, body)
+    return Me.of(rt.storage().update_profile(account.account_id, name, group_id))
+
+
+@router.get("/groups", response_model=list[GroupOption])
+async def groups(rt: RuntimeDep) -> list[GroupOption]:
+    """Учебные группы — для выбора при регистрации (без входа)."""
+    return [GroupOption(id=g.group_id, name=g.name) for g in rt.storage().groups()]
 
 
 @router.post("/register", response_model=Me, status_code=201,
@@ -165,6 +216,7 @@ async def register(
         if not secrets.compare_digest(body.teacher_code.strip().encode(),
                                       rt.teacher_code.encode()):
             raise HTTPException(403, "Неверный код преподавателя")
+    full_name, group_id = _clean_profile(rt, body.role, body)
     # анонимный студент прошлой версии веба продолжает свою историю
     old_key = None
     if body.role == "student" and fa_session and TOKEN_RE.match(fa_session):
@@ -172,7 +224,8 @@ async def register(
         old_key = key if db.has_web_user(key) else None
     password_hash = await asyncio.to_thread(hash_password, body.password)
     try:
-        account = db.create_account(login, password_hash, body.role, user_key=old_key)
+        account = db.create_account(login, password_hash, body.role, user_key=old_key,
+                                    full_name=full_name, group_id=group_id)
     except AccountExists as err:
         raise HTTPException(409, "Такой логин уже занят — выберите другой или войдите") from err
     if fa_session:

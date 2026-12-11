@@ -10,7 +10,7 @@ from openai import AsyncOpenAI, OpenAIError
 from core.llm import AnswerError, LLMError
 from core.models import Evaluation, Question
 from core.pipeline import evaluate
-from storage import Storage
+from storage import Account, CourseQuestionInfo, Storage
 
 log = logging.getLogger(__name__)
 
@@ -31,12 +31,26 @@ class Runtime:
     busy: set[str] = field(default_factory=set)  # пользователи веба, чей запрос сейчас идёт
     failed_logins: dict[str, list[float]] = field(default_factory=dict)  # логин → время ошибок
 
+    def course_items(self, who: Account | None) -> list[CourseQuestionInfo]:
+        """Опубликованные вопросы преподавателей, которые видит пользователь (D5-12).
+
+        Студент — адресованные его группе и открытые всем; преподаватель — свои
+        опубликованные (чужие курсы ему не показываем); без входа — только открытые всем."""
+        if self.db is None:
+            return []
+        if who is not None and who.role == "teacher":
+            return self.db.course_questions(owner_key=who.user_key, status="published")
+        return self.db.visible_questions(who.group_id if who else None)
+
+    def questions_for(self, who: Account | None) -> dict[str, Question]:
+        """Вопросы из YAML (общий курс, видны всем) и вопросы курсов, доступные who."""
+        return {**self.base_questions,
+                **{i.question.id: i.question for i in self.course_items(who)}}
+
     @property
     def questions(self) -> dict[str, Question]:
-        """Вопросы курса для студентов: из YAML и опубликованные преподавателем в вебе."""
-        if self.db is None:
-            return self.base_questions
-        return {**self.base_questions, **self.db.published_questions()}
+        """Открытые всем: публичный API /questions и /evaluate."""
+        return self.questions_for(None)
 
     def storage(self) -> Storage:
         """База для веба: без неё нельзя ни войти, ни сохранить попытку."""
@@ -44,10 +58,9 @@ class Runtime:
             raise HTTPException(503, "База недоступна — веб-интерфейс не может сохранять попытки")
         return self.db
 
-    def question(self, question_id: str) -> Question:
-        q = self.base_questions.get(question_id)
-        if q is None and self.db is not None:
-            q = self.db.published_questions().get(question_id)
+    def question(self, question_id: str, who: Account | None = None) -> Question:
+        """Вопрос, доступный who; чужой группе — 404, как будто его нет."""
+        q = self.base_questions.get(question_id) or self.questions_for(who).get(question_id)
         if q is None:
             raise HTTPException(404, f"Вопрос {question_id!r} не найден")
         return q

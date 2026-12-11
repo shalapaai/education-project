@@ -4,16 +4,22 @@ from storage.db import (
     Account,
     AccountExists,
     AttemptReview,
+    CourseInfo,
     CourseQuestionInfo,
+    GroupExists,
+    GroupInfo,
+    GroupInUse,
     LectureInfo,
     PracticeSetInfo,
     ResolvedReview,
     ReviewItem,
     SavedAttempt,
     Storage,
+    StudentInfo,
     load_secret,
 )
 
-__all__ = ["QUESTION_STATUSES", "Account", "AccountExists", "AttemptReview",
-           "CourseQuestionInfo", "LectureInfo", "PracticeSetInfo", "ResolvedReview", "ReviewItem",
-           "SavedAttempt", "Storage", "load_secret"]
+__all__ = ["QUESTION_STATUSES", "Account", "AccountExists", "AttemptReview", "CourseInfo",
+           "CourseQuestionInfo", "GroupExists", "GroupInUse", "GroupInfo", "LectureInfo",
+           "PracticeSetInfo", "ResolvedReview", "ReviewItem", "SavedAttempt", "Storage",
+           "StudentInfo", "load_secret"]

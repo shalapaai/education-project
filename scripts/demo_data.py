@@ -1,4 +1,4 @@
-"""Демо-база для показа прототипа: студенты с историей попыток, очередь проверки, черновик.
+"""Демо-база для показа прототипа: группы, курсы, студенты с историей попыток, очередь.
 
   python scripts/demo_data.py            # создаёт data/demo.db (уже есть — откажется)
   python scripts/demo_data.py --force    # пересоздать
@@ -10,15 +10,18 @@ source=synthetic) с оценками, которые система уже по
 `python -m eval.run_eval` (eval/results/evaluations.jsonl). Ответов реальных студентов
 здесь нет.
 
-Что появляется:
-- учётные записи: преподаватель и несколько студентов (логины и пароли печатаются);
+Что появляется (все имена вымышленные):
+- учебные группы ПС-21 и ИВТ-22; два преподавателя, у каждого свой курс для своей
+  группы — так видно, что курсы преподавателей не смешиваются;
+- студенты с ФИО, по трое в группе (логины и пароли печатаются);
 - у студентов — циклы попыток по вопросам курса с «было → стало»: ответ становится
   полнее от попытки к попытке, цикл заканчивается полным ответом или на последней
   попытке; даты — за последнюю неделю;
 - ответы, которые система отправила бы преподавателю, стоят в очереди проверки
   нерешёнными — решения принимает преподаватель на показе (агент оценок не выставляет);
-- черновик вопроса преподавателя «Двоичная куча» — рубрика составлена агентом, поэтому
-  это черновик: проверить и опубликовать его — часть показа.
+- черновик вопроса «Двоичная куча» в курсе первого преподавателя — рубрика составлена
+  агентом, поэтому это черновик: проверить и опубликовать его для группы — часть показа.
+  Курс второго преподавателя пуст: вопросы туда добавляют на показе.
 
 Рабочую базу бота (data/bot.db) скрипт не трогает и перезаписать её откажется.
 """
@@ -43,7 +46,17 @@ EVALUATIONS = ROOT / "eval" / "results" / "evaluations.jsonl"
 MODEL = "demo (оценка из eval/results)"
 
 TEACHER = ("teacher", "teacher-demo")
+TEACHER_PASSWORD = TEACHER[1]
+# логин → ФИО, курс и его группа (имена вымышленные)
+TEACHERS = {
+    "teacher": ("Иванова Мария Сергеевна", "Структуры данных", "ПС-21",
+                ("Кучи, деревья и хеш-таблицы. Отвечайте своими словами — у каждого "
+                 "вопроса несколько попыток.")),
+    "teacher2": ("Петров Илья Андреевич", "Графы и кратчайшие пути", "ИВТ-22",
+                 "Обходы графов, алгоритм Дейкстры и его ограничения."),
+}
 STUDENT_PASSWORD = "student-demo"
+GROUPS = ("ПС-21", "ИВТ-22")
 
 # путь студента по вопросу — типы синтетических ответов по попыткам; цикл обрывается
 # на полном ответе (так работает формирующий цикл)
@@ -57,7 +70,13 @@ PATHS = {
     "не по теме": ["off_topic", "water", "partial"],
     "сразу полный": ["full"],
 }
-# студент → путь по каждому вопросу (None — не отвечал)
+# студент → ФИО и группа (вымышленные)
+NAMES = {
+    "anna": ("Анна Смирнова", "ПС-21"), "boris": ("Борис Котов", "ПС-21"),
+    "vera": ("Вера Лебедева", "ПС-21"), "gleb": ("Глеб Орлов", "ИВТ-22"),
+    "dina": ("Дина Морозова", "ИВТ-22"), "egor": ("Егор Волков", "ИВТ-22"),
+}
+# студент → путь по каждому вопросу общего курса (None — не отвечал)
 STUDENTS = {
     "anna": ["сильный", "своими словами", "сразу полный", "растёт", "сильный"],
     "boris": ["растёт", "путал связь", "кратко", "исправил заблуждение", None],
@@ -139,11 +158,19 @@ def main() -> None:
     db = Storage(path, load_secret(None, path))  # свой секрет рядом с демо-базой
     order = list(questions)
 
-    teacher = db.create_account(TEACHER[0], hash_password(TEACHER[1]), "teacher")
+    groups = {name: db.create_group(name, None).group_id for name in GROUPS}
+    teacher_hash = hash_password(TEACHER_PASSWORD)
+    courses = {}
+    for login, (full_name, title, group, description) in TEACHERS.items():
+        key = db.create_account(login, teacher_hash, "teacher", full_name=full_name).user_key
+        courses[login] = db.create_course(title, description, key, [groups[group]])
+    teacher_key = db.account_by_login(TEACHER[0])[0].user_key
     student_hash = hash_password(STUDENT_PASSWORD)
     stamps: list[int] = []  # id попыток по порядку — потом разнесём по неделе
     for login, paths in STUDENTS.items():
-        key = db.create_account(login, student_hash, "student").user_key
+        full_name, group = NAMES[login]
+        key = db.create_account(login, student_hash, "student", full_name=full_name,
+                                group_id=groups[group]).user_key
         for qid, name in zip(order, paths, strict=False):
             if name is None:
                 continue
@@ -168,16 +195,21 @@ def main() -> None:
             db.conn.execute("UPDATE teacher_reviews SET created_at = ? WHERE attempt_id = ?",
                             (at, attempt_id))
 
-    db.add_course_question(Question.model_validate(DRAFT), "manual", teacher.user_key)
+    db.add_course_question(Question.model_validate(DRAFT), "manual", teacher_key,
+                           courses[TEACHER[0]])
 
     reviews = db.pending_reviews_count()
     db.close()
     print(f"Демо-база: {path}")
-    print(f"  студентов: {len(STUDENTS)}, попыток: {len(stamps)}, ждут проверки: {reviews}")
-    print("  черновик вопроса преподавателя: «Двоичная куча» (проверить и опубликовать)")
+    print(f"  группы: {', '.join(GROUPS)}; студентов: {len(STUDENTS)}, попыток: {len(stamps)}, "
+          f"ждут проверки: {reviews}")
+    print("  черновик «Двоичная куча» в курсе «Структуры данных» (проверить и опубликовать)")
     print("Вход в веб:")
-    print(f"  преподаватель: {TEACHER[0]} / {TEACHER[1]}")
-    print(f"  студенты: {', '.join(STUDENTS)} / {STUDENT_PASSWORD}")
+    for login, (full_name, title, group, _) in TEACHERS.items():
+        print(f"  преподаватель {full_name}: {login} / {TEACHER_PASSWORD} — курс «{title}», {group}")
+    for group in GROUPS:
+        logins = [login for login, (_, g) in NAMES.items() if g == group]
+        print(f"  студенты {group}: {', '.join(logins)} / {STUDENT_PASSWORD}")
     print("Запуск: DATABASE_PATH=data/demo.db python -m api")
 
 

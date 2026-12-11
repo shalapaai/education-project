@@ -1,4 +1,4 @@
-// Веб-интерфейс (D5-9, D5-10, D5-11): студент и преподаватель. Без сборки и зависимостей.
+// Веб-интерфейс (D5-9, D5-10, D5-11, D5-12): студент и преподаватель. Без сборки и зависимостей.
 // Весь текст от сервера (ответ студента, разбор модели, лекция) вставляется только через
 // textContent — никогда через innerHTML: модель цитирует ответ студента, это защита от XSS.
 "use strict";
@@ -109,18 +109,38 @@ async function showCourse() {
   setNav("course");
   document.title = "Вопросы курса — формирующее оценивание";
   const questions = await api("/api/web/questions");
+  // общий курс из data/questions идёт первым, дальше — курсы преподавателей (D5-12)
+  const sections = [];
+  for (const q of questions) {
+    const key = q.course ? q.course.id : "common";
+    let section = sections.find((x) => x.key === key);
+    if (!section) sections.push(section = { key, course: q.course, items: [] });
+    section.items.push(q);
+  }
   app.replaceChildren(h("div", {},  // h() пропускает null; replaceChildren вывел бы «null»
     h("h1", {}, "Вопросы курса"),
     me.role === "teacher" ? h("div", { class: "note info", style: "margin-top: 12px" },
-      "Вы вошли как преподаватель: можно пройти любой вопрос, ваши ответы не попадают в статистику " +
-      "и очередь проверки. Добавить вопрос — в разделе ",
-      h("a", { href: "#/teach" }, "«Управление вопросами»"), ".") : null,
+      "Вы вошли как преподаватель: здесь общий курс и ваши опубликованные вопросы. Ваши ответы " +
+      "не попадают в статистику и очередь проверки. Добавить вопрос — в разделе ",
+      h("a", { href: "#/teach" }, "«Мои курсы»"), ".") : null,
+    me.role === "student" && !me.group_id ? h("div", { class: "note warn", style: "margin-top: 12px" },
+      h("b", {}, "Группа не выбрана"),
+      "Сейчас видны только вопросы для всех студентов. Укажите группу в ",
+      h("a", { href: "#/profile" }, "профиле"), " — появятся вопросы, которые преподаватель адресовал ей.") : null,
     h("p", { class: "intro muted" },
       "Ответьте своими словами. Система разберёт ответ по критериям, покажет, какие " +
       "понятия раскрыты, и подскажет, что перечитать. На каждый вопрос — несколько попыток; " +
       "эталонный ответ откроется, когда попытки закончатся или ответ будет полным."),
-    h("div", { class: "grid" }, questions.map((q) =>
-      questionCard(q, `#/q/${enc(q.id)}`, `${q.topic} · уровень: ${q.bloom_target}`)))));
+    sections.map((s) => h("section", { class: "course-section stack" },
+      h("div", { class: "course-head" },
+        h("h2", {}, s.course ? s.course.title : "Общий курс"),
+        h("div", { class: "small muted" }, s.course
+          ? (s.course.teacher ? `Преподаватель: ${s.course.teacher}` : "Курс преподавателя")
+          : "Вопросы для всех студентов"),
+        s.course && s.course.description ? h("p", { class: "muted small" }, s.course.description) : null),
+      h("div", { class: "grid" }, s.items.map((q) =>
+        questionCard(q, `#/q/${enc(q.id)}`, `${q.topic} · уровень: ${q.bloom_target}`))))),
+    questions.length ? null : h("p", { class: "muted" }, "Вопросов пока нет.")));
 }
 
 // ------------------------------------------------------------------ самопроверка
@@ -508,10 +528,13 @@ function referenceBlock(s) {
   );
 }
 
-// ------------------------------------------------------------------ вход (D5-11)
+// ------------------------------------------------------------------ вход (D5-11), профиль (D5-12)
 
-let me = null;  // { login, role } вошедшего пользователя
-const auth = { mode: "login", login: "", password: "", role: "student", code: "", busy: false, error: "" };
+let me = null;  // { login, role, full_name, group_id, group } вошедшего пользователя
+const auth = {
+  mode: "login", login: "", password: "", full_name: "", group_id: "", groups: null,
+  role: "student", code: "", busy: false, error: "",
+};
 
 function renderUser() {
   const nav = document.querySelector(".nav");
@@ -522,8 +545,9 @@ function renderUser() {
   const teacher = me && me.role === "teacher";
   document.getElementById("user").replaceChildren(me
     ? h("span", { class: "user-box" },
-      h("span", { class: "user-name" }, me.login),
-      h("span", { class: `badge ${teacher ? "accent" : ""}` }, teacher ? "Преподаватель" : "Студент"),
+      h("a", { class: "user-name", href: "#/profile", title: "Профиль" }, me.full_name || me.login),
+      h("span", { class: `badge ${teacher ? "accent" : ""}` },
+        teacher ? "Преподаватель" : me.group || "Студент"),
       h("button", { class: "link-btn", type: "button", onclick: logout }, "Выйти"))
     : "");
 }
@@ -536,10 +560,24 @@ async function logout() {
   else showLogin();
 }
 
+/** Выбор группы студента: при регистрации и в профиле. */
+function groupSelect(groups, value, onchange, disabled) {
+  return h("select", { id: "group", required: true, disabled, onchange: (e) => onchange(e.target.value) },
+    h("option", { value: "", disabled: true, selected: !value }, "— выберите группу —"),
+    groups.map((g) => h("option", { value: String(g.id), selected: String(g.id) === value }, g.name)));
+}
+
 function showLogin() {
   setNav(null);
   const register = auth.mode === "register";
   document.title = `${register ? "Регистрация" : "Вход"} — формирующее оценивание`;
+  if (register && auth.groups === null) {  // список групп нужен только для регистрации
+    auth.groups = [];
+    api("/api/web/auth/groups").then((groups) => {
+      auth.groups = groups;
+      if (!me && auth.mode === "register") showLogin();
+    }).catch(() => { /* без списка студент выберет группу позже в профиле */ });
+  }
 
   async function submit(event) {
     event.preventDefault();
@@ -549,11 +587,19 @@ function showLogin() {
     showLogin();
     try {
       const body = { login: auth.login.trim(), password: auth.password };
-      if (register) Object.assign(body, { role: auth.role, teacher_code: auth.code });
+      if (register) {
+        Object.assign(body, {
+          role: auth.role, teacher_code: auth.code, full_name: auth.full_name.trim(),
+          group_id: auth.role === "student" && auth.group_id ? Number(auth.group_id) : null,
+        });
+      }
       me = await api(`/api/web/auth/${register ? "register" : "login"}`,
         { method: "POST", body: JSON.stringify(body) });
       // следующий, кто откроет страницу после «Выйти», увидит обычную форму входа
-      Object.assign(auth, { mode: "login", role: "student", password: "", code: "", busy: false });
+      Object.assign(auth, {
+        mode: "login", role: "student", password: "", code: "", full_name: "", group_id: "",
+        groups: null, busy: false,
+      });
       renderUser();
       route();
       return;
@@ -573,13 +619,28 @@ function showLogin() {
       type: "radio", name: "role", value, checked: auth.role === value, disabled: auth.busy,
       onchange: () => { auth.role = value; auth.error = ""; showLogin(); },
     }), label);
+  const student = auth.role === "student";
 
   app.replaceChildren(h("div", { class: "auth" },
     h("form", { class: "panel form stack", onsubmit: submit },
       h("h1", {}, register ? "Регистрация" : "Вход"),
       h("p", { class: "muted" }, register
-        ? "Студент сразу получает доступ к вопросам курса и самопроверке. Преподавателю нужен код приглашения."
+        ? "Студент выбирает свою группу и видит вопросы, адресованные ей. Преподавателю нужен код приглашения."
         : "Войдите, чтобы отвечать на вопросы и видеть свой прогресс."),
+      register ? h("fieldset", { class: "roles" },
+        h("legend", {}, "Кто вы"),
+        roleOption("student", "Студент"),
+        roleOption("teacher", "Преподаватель")) : null,
+      register ? h("div", {},
+        h("label", { for: "full_name" }, "Имя и фамилия"),
+        input("full_name", "text", "full_name", { autocomplete: "name", maxlength: "100", placeholder: student ? "Анна Смирнова" : "Иванова Анна Петровна" }),
+        h("p", { class: "hint" }, student ? "Так вас увидит преподаватель в списке группы."
+          : "Так вас увидят студенты в названии курса.")) : null,
+      register && student ? h("div", {},
+        h("label", { for: "group" }, "Группа"),
+        auth.groups && auth.groups.length
+          ? groupSelect(auth.groups, auth.group_id, (v) => { auth.group_id = v; }, auth.busy)
+          : h("p", { class: "small muted" }, "Группы ещё не созданы — выберете позже в профиле.")) : null,
       h("div", {},
         h("label", { for: "login" }, "Логин"),
         input("login", "text", "login", { autocomplete: "username", maxlength: "32", autocapitalize: "none", spellcheck: "false" }),
@@ -591,11 +652,7 @@ function showLogin() {
           minlength: register ? "8" : null,
         }),
         register ? h("p", { class: "hint" }, "Не короче 8 символов.") : null),
-      register ? h("fieldset", { class: "roles" },
-        h("legend", {}, "Кто вы"),
-        roleOption("student", "Студент"),
-        roleOption("teacher", "Преподаватель")) : null,
-      register && auth.role === "teacher" ? h("div", {},
+      register && !student ? h("div", {},
         h("label", { for: "code" }, "Код преподавателя"),
         input("code", "password", "code", { autocomplete: "off", maxlength: "128" }),
         h("p", { class: "hint" }, "Код выдаёт администратор системы (TEACHER_CODE в настройках).")) : null,
@@ -608,10 +665,70 @@ function showLogin() {
           onclick: () => { auth.mode = register ? "login" : "register"; auth.error = ""; showLogin(); },
         }, register ? "Войти" : "Зарегистрироваться")),
     )));
-  if (!auth.busy) queueMicrotask(() => document.getElementById(auth.login ? "password" : "login")?.focus());
+  if (!auth.busy && !register) {
+    queueMicrotask(() => document.getElementById(auth.login ? "password" : "login")?.focus());
+  }
 }
 
-// ------------------------------------------------------------------ преподаватель: список вопросов (D5-11)
+const prof = { full_name: "", group_id: "", groups: [], busy: false, error: "", notice: "" };
+
+async function showProfile() {
+  setNav(null);
+  document.title = "Профиль — формирующее оценивание";
+  const groups = me.role === "student" ? await api("/api/web/auth/groups") : [];
+  Object.assign(prof, {
+    full_name: me.full_name, group_id: me.group_id ? String(me.group_id) : "", groups,
+    busy: false, error: "", notice: "",
+  });
+  renderProfile();
+}
+
+function renderProfile() {
+  const student = me.role === "student";
+
+  async function submit(event) {
+    event.preventDefault();
+    if (prof.busy) return;
+    Object.assign(prof, { busy: true, error: "", notice: "" });
+    renderProfile();
+    try {
+      me = await api("/api/web/auth/me", {
+        method: "PUT",
+        body: JSON.stringify({ full_name: prof.full_name.trim(), group_id: prof.group_id ? Number(prof.group_id) : null }),
+      });
+      prof.full_name = me.full_name;
+      prof.notice = student ? "Сохранено. Вопросы курса теперь подобраны для вашей группы." : "Сохранено.";
+      renderUser();
+    } catch (error) {
+      prof.error = error.message;
+    }
+    prof.busy = false;
+    renderProfile();
+  }
+
+  app.replaceChildren(h("div", { class: "auth" },
+    h("form", { class: "panel form stack", onsubmit: submit },
+      h("h1", {}, "Профиль"),
+      h("p", { class: "muted" }, `Логин: ${me.login} · ${student ? "студент" : "преподаватель"}`),
+      h("div", {},
+        h("label", { for: "full_name" }, "Имя и фамилия"),
+        h("input", {
+          id: "full_name", type: "text", value: prof.full_name, required: true, maxlength: "100",
+          autocomplete: "name", disabled: prof.busy, oninput: (e) => { prof.full_name = e.target.value; },
+        })),
+      student ? h("div", {},
+        h("label", { for: "group" }, "Группа"),
+        prof.groups.length
+          ? groupSelect(prof.groups, prof.group_id, (v) => { prof.group_id = v; }, prof.busy)
+          : h("p", { class: "small muted" }, "Группы ещё не созданы — их заводит преподаватель."),
+        h("p", { class: "hint" }, "По группе вам показываются вопросы, которые преподаватель адресовал ей.")) : null,
+      h("button", { class: "btn wide", type: "submit", disabled: prof.busy }, prof.busy ? "Сохраняю…" : "Сохранить"),
+      prof.notice ? h("p", { class: "note good", role: "status" }, prof.notice) : null,
+      prof.error ? h("p", { class: "error", role: "alert" }, prof.error) : null,
+      h("a", { class: "small", href: "#/" }, "← К вопросам курса"))));
+}
+
+// ------------------------------------------------------------------ преподаватель: курсы (D5-11, D5-12)
 
 const STATUS = {
   draft: { cls: "warn", text: "Черновик" },
@@ -628,39 +745,93 @@ const SEVERITY = [
   ["0.5", "0,5 — грубое"], ["0.6", "0,6 — грубое"], ["0.7", "0,7 — грубое"], ["0.8", "0,8 — очень грубое"],
 ];
 
-const gen = { topic: "", count: "3", file: null, busy: false, error: "", started: 0, notice: "", open: false };
+const tc = { courses: [], groups: [] };  // курсы преподавателя и все группы — для страниц раздела
+let flash = "";  // сообщение для следующей страницы раздела («Курс удалён»)
+
+async function loadTeach() {
+  [tc.courses, tc.groups] = await Promise.all([
+    api("/api/web/teacher/courses"), api("/api/web/teacher/groups")]);
+}
+
+function takeFlash() {
+  const text = flash;
+  flash = "";
+  return text ? h("div", { class: "note good", role: "status" }, text) : null;
+}
+
+const groupName = (id) => (tc.groups.find((g) => g.id === id) || { name: `группа ${id}` }).name;
+const groupsText = (ids) => `${ids.length > 1 ? "группы" : "группа"} ${ids.map(groupName).join(", ")}`;
+const courseAudience = (c) => (c && c.group_ids.length
+  ? groupsText(c.group_ids) : "все студенты, в том числе в Telegram-боте");
 
 async function showTeach() {
   setNav("teach");
-  document.title = "Управление вопросами — формирующее оценивание";
-  renderTeach(await api("/api/web/teacher/questions"));
-}
-
-function renderTeach(rows) {
-  const current = document.querySelector("details.gen");  // перерисовка не закрывает блок
-  if (current) gen.open = current.open;
-  const groups = [
-    ["draft", "Черновики", "Студенты их не видят, пока вы не опубликуете."],
-    ["published", "Опубликованные", "Видны студентам в вебе и в Telegram-боте."],
-    ["file", "Вопросы из файлов курса", "Лежат в data/questions/ — здесь только просмотр и копирование."],
-  ];
+  document.title = "Мои курсы — формирующее оценивание";
+  await loadTeach();
+  const files = (await api("/api/web/teacher/questions")).filter((r) => r.status === "file");
+  const courseRow = (href, title, sub, stat, badge) => h("a", { class: "trow", href },
+    h("div", { class: "trow-main" }, h("div", { class: "trow-title" }, title), h("div", { class: "small muted" }, sub)),
+    h("div", { class: "small muted trow-stat" }, stat), badge);
   app.replaceChildren(h("div", { class: "stack" },
     h("div", { class: "page-head" },
-      h("h1", {}, "Управление вопросами"),
-      h("a", { class: "btn", href: "#/teach/new" }, "+ Новый вопрос")),
+      h("h1", {}, "Мои курсы"),
+      h("a", { class: "btn", href: "#/teach/c/new" }, "+ Новый курс")),
     h("p", { class: "intro muted" },
-      "Добавьте вопрос вручную или попросите модель составить черновики по вашей лекции или теме. " +
-      "Проверьте эталон и рубрику и опубликуйте вопрос — он появится у студентов. Статистика, " +
-      "проверка спорных ответов и выгрузка оценок — в Telegram-боте."),
-    genForm(rows),
+      "Вопросы живут в курсах; ваши курсы видите только вы. Выберите для курса группы — его " +
+      "вопросы увидят только они, а отдельный вопрос можно адресовать другим группам. Курс без " +
+      "групп открыт всем студентам, в том числе в Telegram-боте. Статистика, проверка спорных " +
+      "ответов и выгрузка оценок — в Telegram-боте."),
+    takeFlash(),
+    tc.courses.length ? null : h("div", { class: "note info" }, h("b", {}, "Курсов пока нет"),
+      "Создайте курс и выберите группы, затем добавьте вопросы вручную или попросите модель составить черновики."),
+    h("div", { class: "table" },
+      tc.courses.map((c) => courseRow(`#/teach/c/${c.id}`, c.title, `Видят: ${courseAudience(c)}`,
+        `Вопросов: ${c.questions}`,
+        h("span", { class: `badge ${c.published ? "good" : ""}` },
+          c.published ? `Опубликовано: ${c.published}` : "Нет опубликованных"))),
+      courseRow("#/teach/c/file", "Общий курс", "Вопросы из data/questions/ · видят все студенты",
+        `Вопросов: ${files.length}`, h("span", { class: "badge" }, "Только просмотр")))));
+}
+
+async function showCourseAdmin(id) {
+  setNav("teach");
+  await loadTeach();
+  const course = id === "file" ? null : tc.courses.find((c) => String(c.id) === id);
+  if (id !== "file" && !course) throw Object.assign(new Error("Такого курса нет среди ваших."), { status: 404 });
+  renderCourseAdmin(course, await api("/api/web/teacher/questions"));
+}
+
+function renderCourseAdmin(course, rows) {
+  const current = document.querySelector("details.gen");  // перерисовка не закрывает блок
+  if (current) gen.open = current.open;
+  const items = rows.filter((r) => (course ? r.course_id === course.id : r.status === "file"));
+  document.title = `${course ? course.title : "Общий курс"} — мои курсы`;
+  const sections = course ? [
+    ["draft", "Черновики", "Студенты их не видят, пока вы не опубликуете."],
+    ["published", "Опубликованные", `Видны студентам: ${courseAudience(course)} — если у вопроса не выбраны свои группы.`],
+  ] : [["file", "Вопросы из файлов курса", "Лежат в data/questions/ — здесь только просмотр и копирование в свой курс."]];
+  app.replaceChildren(h("div", { class: "stack" },
+    h("a", { class: "back", href: "#/teach" }, "← Мои курсы"),
+    h("div", { class: "page-head" },
+      h("div", { class: "qhead" },
+        h("h1", {}, course ? course.title : "Общий курс"),
+        h("div", { class: "meta" }, course ? `Видят: ${courseAudience(course)}` : "Видят все студенты")),
+      course ? h("div", { class: "actions" },
+        h("a", { class: "btn secondary", href: `#/teach/c/${course.id}/edit` }, "Изменить курс"),
+        h("a", { class: "btn", href: `#/teach/c/${course.id}/new` }, "+ Новый вопрос")) : null),
+    course && course.description ? h("p", { class: "muted" }, course.description) : null,
+    takeFlash(),
+    course ? genForm(course, rows) : null,
     gen.notice ? h("div", { class: "note good", role: "status" }, gen.notice) : null,
-    groups.map(([status, title, hint]) => {
-      const items = rows.filter((r) => r.status === status);
-      return items.length ? h("section", { class: "stack" },
+    course && !items.length ? h("p", { class: "muted" },
+      "В курсе пока нет вопросов — добавьте вопрос вручную или составьте черновики с помощью модели.") : null,
+    sections.map(([status, title, hint]) => {
+      const list = items.filter((r) => r.status === status);
+      return list.length ? h("section", { class: "stack" },
         h("div", {},
-          h("h2", { class: "section-title" }, `${title} · ${items.length}`),
+          h("h2", { class: "section-title" }, `${title} · ${list.length}`),
           h("p", { class: "hint" }, hint)),
-        h("div", { class: "table" }, items.map(questionRow))) : null;
+        h("div", { class: "table" }, list.map(questionRow))) : null;
     }),
   ));
 }
@@ -670,13 +841,17 @@ function questionRow(r) {
   return h("a", { class: "trow", href: `#/teach/q/${enc(r.id)}` },
     h("div", { class: "trow-main" },
       h("div", { class: "trow-title" }, r.title),
-      h("div", { class: "small muted" }, `${r.topic} · ${r.bloom_target} · ${ORIGIN[r.source] || r.source}`)),
+      h("div", { class: "small muted" }, `${r.topic} · ${r.bloom_target} · ${ORIGIN[r.source] || r.source}`,
+        r.group_ids.length ? ` · только ${r.group_ids.map(groupName).join(", ")}` : "")),
     h("div", { class: "small muted trow-stat" },
       r.students ? `Отвечали: ${r.students} · попыток ${r.attempts}` : "Ответов пока нет"),
     h("span", { class: `badge ${s.cls}` }, s.text));
 }
 
-function genForm(rows) {
+const gen = { topic: "", count: "3", file: null, busy: false, error: "", started: 0, notice: "", open: false };
+
+function genForm(course, rows) {
+  const rerender = () => renderCourseAdmin(course, rows);
   const timer = h("span", {}, "");
   if (gen.busy) {
     const tick = () => {
@@ -692,15 +867,16 @@ function genForm(rows) {
     if (gen.busy) return;
     if (!gen.file && gen.topic.trim().length < 2) {
       gen.error = "Укажите тему или приложите файл лекции.";
-      renderTeach(rows);
+      rerender();
       return;
     }
     const form = new FormData();
+    form.append("course_id", String(course.id));
     form.append("topic", gen.topic.trim());
     form.append("count", gen.count);
     if (gen.file) form.append("file", gen.file);
     Object.assign(gen, { busy: true, error: "", notice: "", started: Date.now() });
-    renderTeach(rows);
+    rerender();
     const page = location.hash;
     try {
       const made = await api("/api/web/teacher/generate", { method: "POST", body: form });
@@ -712,7 +888,7 @@ function genForm(rows) {
       gen.error = error.message;
     } finally {
       gen.busy = false;
-      if (location.hash === page) renderTeach(rows);
+      if (location.hash === page) rerender();
     }
   }
 
@@ -737,13 +913,13 @@ function genForm(rows) {
         h("div", { class: "file-row" },
           h("input", {
             id: "gen-file", type: "file", accept: ".pdf,.docx,.txt", class: "visually-hidden",
-            disabled: gen.busy, onchange: (e) => { gen.file = e.target.files[0] || null; renderTeach(rows); },
+            disabled: gen.busy, onchange: (e) => { gen.file = e.target.files[0] || null; rerender(); },
           }),
           h("label", { for: "gen-file", class: "btn secondary", "aria-disabled": String(gen.busy) },
             gen.file ? "Выбрать другой файл" : "Приложить файл"),
           gen.file
             ? h("span", { class: "file-name" }, `📄 ${gen.file.name}`,
-              h("button", { type: "button", class: "link-btn", disabled: gen.busy, onclick: () => { gen.file = null; renderTeach(rows); } }, "убрать"))
+              h("button", { type: "button", class: "link-btn", disabled: gen.busy, onclick: () => { gen.file = null; rerender(); } }, "убрать"))
             : h("span", { class: "muted small" }, "PDF, DOCX или TXT до 10 МБ. Без файла — по Википедии.")),
       ),
       h("div", { class: "form-foot" },
@@ -756,22 +932,212 @@ function genForm(rows) {
       gen.error ? h("p", { class: "error", role: "alert" }, gen.error) : null));
 }
 
+/** Флажки групп (selected — массив id, меняется на месте) и добавление новой группы. */
+function groupPicker(selected, rerender, ro = false, checks = true) {
+  let name = "";
+  const error = h("p", { class: "error", role: "alert", hidden: true });
+  async function add() {
+    if (!name.trim()) return;
+    try {
+      const g = await api("/api/web/teacher/groups", { method: "POST", body: JSON.stringify({ name: name.trim() }) });
+      tc.groups = [...tc.groups, g].sort((a, b) => a.name.localeCompare(b.name, "ru"));
+      selected.push(g.id);
+      rerender();
+    } catch (err) {
+      error.textContent = err.message;
+      error.hidden = false;
+    }
+  }
+  return h("div", { class: "group-picker" },
+    !checks ? null : tc.groups.length
+      ? h("div", { class: "checks" }, tc.groups.map((g) => h("label", { class: "check" },
+        h("input", {
+          type: "checkbox", value: String(g.id), checked: selected.includes(g.id), disabled: ro,
+          onchange: (e) => {
+            const at = selected.indexOf(g.id);
+            if (e.target.checked && at < 0) selected.push(g.id);
+            if (!e.target.checked && at >= 0) selected.splice(at, 1);
+          },
+        }),
+        g.name, h("span", { class: "muted small" }, `${g.students} студ.`))))
+      : h("p", { class: "small muted" }, "Групп пока нет — добавьте первую."),
+    ro ? null : h("div", { class: "add-group" },
+      h("input", {
+        type: "text", maxlength: "40", placeholder: "Новая группа, например ПС-21", "aria-label": "Название новой группы",
+        oninput: (e) => { name = e.target.value; },
+        onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); add(); } },
+      }),
+      h("button", { type: "button", class: "btn secondary small-btn", onclick: add }, "+ Группа")),
+    error);
+}
+
+const cf = { id: null, title: "", description: "", group_ids: [], questions: 0, busy: false, error: "" };
+
+async function showCourseForm(id) {
+  setNav("teach");
+  await loadTeach();
+  const c = id ? tc.courses.find((x) => String(x.id) === id) : null;
+  if (id && !c) throw Object.assign(new Error("Такого курса нет среди ваших."), { status: 404 });
+  Object.assign(cf, {
+    id: c ? c.id : null, title: c ? c.title : "", description: c ? c.description : "",
+    group_ids: c ? [...c.group_ids] : [], questions: c ? c.questions : 0, busy: false, error: "",
+  });
+  renderCourseForm();
+}
+
+function renderCourseForm() {
+  document.title = `${cf.id ? cf.title : "Новый курс"} — мои курсы`;
+  const back = cf.id ? `#/teach/c/${cf.id}` : "#/teach";
+
+  async function submit(event) {
+    event.preventDefault();
+    if (cf.busy) return;
+    Object.assign(cf, { busy: true, error: "" });
+    renderCourseForm();
+    try {
+      const body = JSON.stringify({ title: cf.title, description: cf.description, group_ids: cf.group_ids });
+      const saved = cf.id
+        ? await api(`/api/web/teacher/courses/${cf.id}`, { method: "PUT", body })
+        : await api("/api/web/teacher/courses", { method: "POST", body });
+      flash = cf.id ? "Курс сохранён." : "Курс создан — добавьте в него вопросы.";
+      location.hash = `#/teach/c/${saved.id}`;
+      return;
+    } catch (error) {
+      cf.error = error.message;
+    }
+    cf.busy = false;
+    renderCourseForm();
+  }
+
+  async function remove() {
+    if (!confirm(`Удалить курс «${cf.title}»?`)) return;
+    try {
+      await api(`/api/web/teacher/courses/${cf.id}`, { method: "DELETE" });
+      flash = `Курс «${cf.title}» удалён.`;
+      location.hash = "#/teach";
+    } catch (error) {
+      cf.error = error.message;
+      renderCourseForm();
+    }
+  }
+
+  app.replaceChildren(h("div", { class: "stack" },
+    h("a", { class: "back", href: back }, cf.id ? `← ${cf.title}` : "← Мои курсы"),
+    h("h1", {}, cf.id ? "Настройки курса" : "Новый курс"),
+    h("form", { class: "panel form stack", onsubmit: submit },
+      h("div", {},
+        h("label", { for: "c-title" }, "Название"),
+        h("input", {
+          id: "c-title", type: "text", value: cf.title, required: true, maxlength: "120", disabled: cf.busy,
+          placeholder: "Например: Алгоритмы и структуры данных, весна", oninput: (e) => { cf.title = e.target.value; },
+        })),
+      h("div", {},
+        h("label", { for: "c-desc" }, "Описание (необязательно)"),
+        (() => {
+          const area = h("textarea", {
+            id: "c-desc", class: "short", maxlength: "2000", disabled: cf.busy,
+            placeholder: "Что изучаем, сроки — студенты увидят это над вопросами курса",
+            oninput: (e) => { cf.description = e.target.value; },
+          });
+          area.value = cf.description;
+          return area;
+        })()),
+      h("div", {},
+        h("span", { class: "label" }, "Кому видны вопросы курса"),
+        groupPicker(cf.group_ids, renderCourseForm, cf.busy),
+        h("p", { class: "hint" },
+          "Не отмечено ни одной группы — вопросы видят все студенты, в том числе в Telegram-боте. " +
+          "Отдельному вопросу можно выбрать свои группы в его редакторе.")),
+      h("div", { class: "actions" },
+        h("button", { class: "btn", type: "submit", disabled: cf.busy },
+          cf.busy ? "Сохраняю…" : cf.id ? "Сохранить" : "Создать курс"),
+        h("a", { class: "btn secondary", href: back }, "Отмена"),
+        cf.id && !cf.questions ? h("button", { class: "btn danger", type: "button", disabled: cf.busy, onclick: remove }, "Удалить курс") : null),
+      cf.id && cf.questions ? h("p", { class: "hint" }, "Курс с вопросами удалить нельзя.") : null,
+      cf.error ? h("p", { class: "error", role: "alert" }, cf.error) : null)));
+  if (!cf.id && !cf.busy) queueMicrotask(() => document.getElementById("c-title")?.focus());
+}
+
+// ------------------------------------------------------------------ преподаватель: группы (D5-12)
+
+async function showGroups() {
+  setNav("groups");
+  document.title = "Учебные группы — формирующее оценивание";
+  await loadTeach();
+  app.replaceChildren(h("div", { class: "stack" },
+    h("h1", {}, "Учебные группы"),
+    h("p", { class: "intro muted" },
+      "Список групп общий для всех преподавателей. Студент выбирает свою группу при регистрации " +
+      "или в профиле. Курсы и отдельные вопросы можно адресовать группам."),
+    takeFlash(),
+    h("section", { class: "panel form stack" },
+      h("h2", {}, "Добавить группу"),
+      groupPicker([], showGroups, false, false)),
+    tc.groups.length ? h("div", { class: "table" }, tc.groups.map((g) => h("a", { class: "trow", href: `#/groups/${g.id}` },
+      h("div", { class: "trow-main" }, h("div", { class: "trow-title" }, g.name)),
+      h("div", { class: "small muted trow-stat" }, ""),
+      h("span", { class: `badge ${g.students ? "accent" : ""}` }, `Студентов: ${g.students}`)))) : null));
+}
+
+async function showGroup(id) {
+  setNav("groups");
+  const g = await api(`/api/web/teacher/groups/${enc(id)}`);
+  document.title = `${g.name} — учебные группы`;
+  const error = h("p", { class: "error", role: "alert", hidden: true });
+  const day = (iso) => (iso ? new Date(iso).toLocaleDateString("ru-RU", { day: "numeric", month: "short" }) : "—");
+  app.replaceChildren(h("div", { class: "stack" },
+    h("a", { class: "back", href: "#/groups" }, "← Учебные группы"),
+    h("div", { class: "qhead" },
+      h("h1", {}, g.name),
+      h("div", { class: "meta" }, `Студентов: ${g.students} · ответы на общий курс и ваши курсы`)),
+    g.students_list.length ? h("div", { class: "table-wrap" }, h("table", { class: "roster" },
+      h("thead", {}, h("tr", {},
+        h("th", { scope: "col" }, "Студент"), h("th", { scope: "col" }, "Вопросов"),
+        h("th", { scope: "col" }, "Попыток"), h("th", { scope: "col" }, "Средний балл"),
+        h("th", { scope: "col" }, "Последний ответ"))),
+      h("tbody", {}, g.students_list.map((s) => h("tr", {},
+        h("td", {}, h("div", { class: "trow-title" }, s.full_name || "Без имени"), h("div", { class: "small muted" }, s.login)),
+        h("td", {}, String(s.questions)), h("td", {}, String(s.attempts)),
+        h("td", {}, s.avg_score === null ? "—" : fmt(s.avg_score)),
+        h("td", {}, day(s.last_at)))))))
+      : h("div", { class: "note info" }, h("b", {}, "В группе пока нет студентов"),
+        "Студенты выбирают группу при регистрации или в профиле."),
+    g.students ? null : h("div", { class: "actions" },
+      h("button", {
+        class: "btn danger", type: "button",
+        onclick: async () => {
+          if (!confirm(`Удалить группу «${g.name}»?`)) return;
+          try {
+            await api(`/api/web/teacher/groups/${g.id}`, { method: "DELETE" });
+            flash = `Группа «${g.name}» удалена.`;
+            location.hash = "#/groups";
+          } catch (err) {
+            error.textContent = err.message;
+            error.hidden = false;
+          }
+        },
+      }, "Удалить группу")),
+    error));
+}
+
 // ------------------------------------------------------------------ преподаватель: редактор вопроса
 
-const ed = { id: null, row: null, d: null, topics: [], busy: false, error: "", notice: "" };
+const ed = { id: null, row: null, d: null, audience: "course", topics: [], busy: false, error: "", notice: "" };
 let pendingCopy = null;  // «Сделать копию» → редактор нового вопроса с этими данными
 
 function emptyQuestion() {
   return {
-    title: "", topic: "", question: "", requirements: [], bloom_target: "понимание",
+    course_id: null, group_ids: [], title: "", topic: "", question: "", requirements: [], bloom_target: "понимание",
     material: "", reference_answer: "", concepts: [{ id: "c1", name: "", description: "" }],
     relations: [], misconceptions: [],
   };
 }
 
-function toForm(q) {
+/** Форма редактора из ответа сервера (вопрос + курс и группы). */
+function toForm(detail) {
+  const q = detail.data;
   return {
-    title: q.title, topic: q.topic, question: q.question, requirements: [...q.requirements],
+    course_id: detail.course_id, group_ids: [...detail.group_ids], title: q.title, topic: q.topic, question: q.question, requirements: [...q.requirements],
     bloom_target: q.bloom_target, material: q.material, reference_answer: q.reference_answer,
     concepts: q.concepts.map((c) => ({ id: c.id, name: c.name, description: c.description })),
     relations: q.relations.map((r) => ({ source: r.source, label: r.label, target: r.target })),
@@ -785,19 +1151,65 @@ function nextId(prefix, items) {
   return `${prefix}${n}`;
 }
 
-async function showEditor(id) {
+async function showEditor(id, courseId = null) {
   setNav("teach");
+  await loadTeach();
   const rows = await api("/api/web/teacher/questions");
   Object.assign(ed, { topics: [...new Set(rows.map((r) => r.topic))], busy: false, error: "", notice: "" });
   if (id) {
     const q = await api(`/api/web/teacher/questions/${enc(id)}`);
-    Object.assign(ed, { id, row: q, d: toForm(q.data) });
+    Object.assign(ed, { id, row: q, d: toForm(q) });
   } else {
     Object.assign(ed, { id: null, row: null, d: pendingCopy || emptyQuestion() });
-    if (pendingCopy) ed.notice = "Это копия — измените, что нужно, и сохраните как новый черновик.";
+    if (pendingCopy) ed.notice = "Это копия — выберите курс, измените, что нужно, и сохраните как новый черновик.";
     pendingCopy = null;
+    const own = tc.courses.some((c) => c.id === ed.d.course_id);
+    ed.d.course_id = courseId ? Number(courseId) : own ? ed.d.course_id : (tc.courses[0] || {}).id || null;
   }
+  ed.audience = ed.d.group_ids.length ? "groups" : "course";
   renderEditor();
+}
+
+function courseBack() {
+  const course = tc.courses.find((c) => c.id === (ed.row ? ed.row.course_id : ed.d.course_id));
+  return course ? { href: `#/teach/c/${course.id}`, label: course.title }
+    : ed.row && ed.row.status === "file" ? { href: "#/teach/c/file", label: "Общий курс" }
+      : { href: "#/teach", label: "Мои курсы" };
+}
+
+/** Курс вопроса и кому его показывать (D5-12). Адресатов можно менять и у вопроса с ответами. */
+function audienceBlock(row, locked) {
+  const d = ed.d;
+  if (row && row.status === "file") {
+    return h("section", { class: "panel form stack" },
+      h("h2", {}, "Курс"),
+      h("p", { class: "muted" }, "Вопрос общего курса из data/questions/ — его видят все студенты. " +
+        "Чтобы адресовать его группам, сделайте копию в свой курс."));
+  }
+  const course = tc.courses.find((c) => c.id === d.course_id);
+  const radio = (value, label) => h("label", { class: "radio" },
+    h("input", {
+      type: "radio", name: "audience", value, checked: ed.audience === value, disabled: ed.busy,
+      onchange: () => { ed.audience = value; renderEditor(); },
+    }), label);
+  return h("section", { class: "panel form stack" },
+    h("h2", {}, "Курс и кому показывать"),
+    h("div", {},
+      h("label", { for: "f-course" }, "Курс"),
+      h("select", {
+        id: "f-course", disabled: locked || ed.busy,
+        onchange: (e) => { d.course_id = Number(e.target.value); renderEditor(); },
+      }, tc.courses.map((c) => h("option", { value: String(c.id), selected: c.id === d.course_id }, c.title)))),
+    h("fieldset", { class: "roles audience" },
+      h("legend", {}, "Кому показывать"),
+      radio("course", `Как у курса: ${courseAudience(course)}`),
+      radio("groups", "Только выбранным группам")),
+    ed.audience === "groups" ? groupPicker(d.group_ids, () => renderEditor(), ed.busy) : null,
+    h("p", { class: "hint" }, "Адресатов можно менять и после ответов студентов — рубрика от этого не меняется. " +
+      "Вопрос не для всех в Telegram-боте не показывается: там группа студента неизвестна."),
+    locked ? h("div", { class: "actions" },
+      h("button", { class: "btn secondary", type: "button", disabled: ed.busy, onclick: () => act("audience") },
+        "Сохранить, кому показывать")) : null);
 }
 
 function renderEditor(focus = null) {
@@ -805,7 +1217,7 @@ function renderEditor(focus = null) {
   const row = ed.row;
   const ro = Boolean(row && !row.editable) || ed.busy;
   const locked = Boolean(row && !row.editable);
-  document.title = `${ed.id ? d.title || "Вопрос" : "Новый вопрос"} — управление вопросами`;
+  document.title = `${ed.id ? d.title || "Вопрос" : "Новый вопрос"} — мои курсы`;
 
   const field = (label, key, { area = false, hint = null, cls = "", ...attrs } = {}) => {
     const id = `f-${key}`;
@@ -817,8 +1229,18 @@ function renderEditor(focus = null) {
     return h("div", {}, h("label", { for: id }, label), control, hint ? h("p", { class: "hint" }, hint) : null);
   };
 
+  if (!ed.row && !tc.courses.length) {
+    app.replaceChildren(h("div", { class: "stack" },
+      h("a", { class: "back", href: "#/teach" }, "← Мои курсы"),
+      h("h1", {}, "Новый вопрос"),
+      h("div", { class: "note info" }, h("b", {}, "Сначала создайте курс"),
+        "Вопросы живут в курсах: курс определяет, каким группам они видны. ",
+        h("a", { href: "#/teach/c/new" }, "Создать курс"))));
+    return;
+  }
+  const back = courseBack();
   app.replaceChildren(h("div", { class: "stack" },
-    h("a", { class: "back", href: "#/teach" }, "← Управление вопросами"),
+    h("a", { class: "back", href: back.href }, `← ${back.label}`),
     h("div", { class: "page-head" },
       h("div", { class: "qhead" },
         h("h1", {}, ed.id ? d.title || "Без названия" : "Новый вопрос"),
@@ -835,6 +1257,7 @@ function renderEditor(focus = null) {
     ed.notice ? h("div", { class: "note good", role: "status" }, ed.notice) : null,
 
     h("form", { class: "stack", onsubmit: (e) => { e.preventDefault(); act("save"); } },
+      audienceBlock(row, locked),
       h("section", { class: "panel form stack" },
         h("h2", {}, "Вопрос"),
         h("div", { class: "cols" },
@@ -982,6 +1405,7 @@ function editorActions(row, locked) {
       onclick: () => {
         pendingCopy = JSON.parse(JSON.stringify(ed.d));
         pendingCopy.title = `${pendingCopy.title} (копия)`.slice(0, 40);
+        if (ed.audience === "course") pendingCopy.group_ids = [];
         location.hash = "#/teach/new";
       },
     }, "Сделать копию"));
@@ -992,19 +1416,34 @@ function editorActions(row, locked) {
   return h("div", { class: "actions sticky-actions" }, buttons);
 }
 
+function audienceIds() {
+  if (ed.audience === "course") return [];
+  if (!ed.d.group_ids.length) {
+    throw new Error("Отметьте хотя бы одну группу или выберите «Как у курса».");
+  }
+  return ed.d.group_ids;
+}
+
 function payload() {
   const d = ed.d;
   return JSON.stringify({
     ...d,
+    group_ids: audienceIds(),
     misconceptions: d.misconceptions.map((m) => ({ ...m, severity: Number(m.severity) })),
   });
+}
+
+function audienceNotice() {
+  const ids = ed.row.group_ids;
+  return ids.length ? groupsText(ids)
+    : courseAudience(tc.courses.find((c) => c.id === ed.row.course_id));
 }
 
 async function saveQuestion() {
   const q = ed.id
     ? await api(`/api/web/teacher/questions/${enc(ed.id)}`, { method: "PUT", body: payload() })
     : await api("/api/web/teacher/questions", { method: "POST", body: payload() });
-  Object.assign(ed, { id: q.id, row: q, d: toForm(q.data) });
+  Object.assign(ed, { id: q.id, row: q, d: toForm(q) });
   history.replaceState(null, "", `#/teach/q/${enc(q.id)}`);  // без hashchange — остаёмся в редакторе
 }
 
@@ -1015,15 +1454,20 @@ async function act(kind) {
   try {
     if (kind === "save") {
       await saveQuestion();
-      ed.notice = ed.row.status === "published" ? "Сохранено. Студенты уже видят новую версию."
+      ed.notice = ed.row.status === "published" ? `Сохранено. Вопрос видят: ${audienceNotice()}.`
         : "Черновик сохранён. Студенты увидят вопрос после публикации.";
     } else if (kind === "publish") {
       await saveQuestion();
       ed.row = await api(`/api/web/teacher/questions/${enc(ed.id)}/publish`, { method: "POST" });
-      ed.notice = "Опубликовано — вопрос появился у студентов в вебе и в боте.";
+      ed.notice = `Опубликовано. Вопрос видят: ${audienceNotice()}.`;
     } else if (kind === "unpublish") {
       ed.row = await api(`/api/web/teacher/questions/${enc(ed.id)}/unpublish`, { method: "POST" });
       ed.notice = "Снято с публикации — вопрос снова черновик.";
+    } else if (kind === "audience") {
+      const body = JSON.stringify({ group_ids: audienceIds() });
+      ed.row = await api(`/api/web/teacher/questions/${enc(ed.id)}/groups`, { method: "PUT", body });
+      ed.d.group_ids = [...ed.row.group_ids];
+      ed.notice = `Сохранено. Вопрос видят: ${audienceNotice()}.`;
     }
   } catch (error) {
     ed.error = error.message;
@@ -1037,8 +1481,8 @@ async function removeQuestion() {
   if (!confirm(`Удалить вопрос «${ed.d.title}»? Это нельзя отменить.`)) return;
   try {
     await api(`/api/web/teacher/questions/${enc(ed.id)}`, { method: "DELETE" });
-    gen.notice = `Вопрос «${ed.d.title}» удалён.`;
-    location.hash = "#/teach";
+    flash = `Вопрос «${ed.d.title}» удалён.`;
+    location.hash = courseBack().href;
   } catch (error) {
     ed.error = error.message;
     renderEditor();
@@ -1047,17 +1491,37 @@ async function removeQuestion() {
 
 // ------------------------------------------------------------------ маршрутизация
 
+// Переходы нумеруются: страница, которая загрузилась позже следующей, не должна остаться
+// на экране (быстрый клик по разделам, пока грузится прошлый).
+let routeSeq = 0;
+let routeDone = 0;
+
 async function route() {
   const hash = location.hash || "#/";
+  const seq = ++routeSeq;
   let m;
   if (!me) { showLogin(); return; }
   try {
-    if (hash === "#/teach") {
+    if (hash === "#/profile") {
+      await showProfile();
+    } else if (hash === "#/teach") {
       await showTeach();
     } else if (hash === "#/teach/new") {
       await showEditor(null);
+    } else if (hash === "#/teach/c/new") {
+      await showCourseForm(null);
+    } else if ((m = hash.match(/^#\/teach\/c\/(\d+|file)$/))) {
+      await showCourseAdmin(m[1]);
+    } else if ((m = hash.match(/^#\/teach\/c\/(\d+)\/edit$/))) {
+      await showCourseForm(m[1]);
+    } else if ((m = hash.match(/^#\/teach\/c\/(\d+)\/new$/))) {
+      await showEditor(null, m[1]);
     } else if ((m = hash.match(/^#\/teach\/q\/([^/]+)$/))) {
       await showEditor(decodeURIComponent(m[1]));
+    } else if (hash === "#/groups") {
+      await showGroups();
+    } else if ((m = hash.match(/^#\/groups\/(\d+)$/))) {
+      await showGroup(m[1]);
     } else if ((m = hash.match(/^#\/q\/([^/]+)$/))) {
       setNav("course");
       await showQuestion(`/api/web/questions/${enc(decodeURIComponent(m[1]))}`,
@@ -1083,6 +1547,8 @@ async function route() {
     }
     errorPage(error);
   }
+  if (seq < routeDone) { route(); return; }  // устаревший переход дорисовался поверх нового
+  routeDone = seq;
   window.scrollTo(0, 0);
 }
 

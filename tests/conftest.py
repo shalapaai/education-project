@@ -20,22 +20,25 @@ class FakeClient:
 PASSWORD = "password123"
 
 
-def register(c, login: str = "student1", role: str = "student", code: str = ""):
-    """Регистрация в вебе (D5-11); клиент получает cookie входа."""
+def register(c, login: str = "student1", role: str = "student", code: str = "",
+             group_id: int | None = None, full_name: str = "Тест Тестов"):
+    """Регистрация в вебе (D5-11, ФИО и группа — D5-12); клиент получает cookie входа."""
     r = c.post("/api/web/auth/register", json={
-        "login": login, "password": PASSWORD, "role": role, "teacher_code": code})
+        "login": login, "password": PASSWORD, "role": role, "teacher_code": code,
+        "full_name": full_name, "group_id": group_id})
     assert r.status_code == 201, r.text
     return r
 
 
-def authed_client(app, login: str = "student1", role: str = "student", code: str = ""):
+def authed_client(app, login: str = "student1", role: str = "student", code: str = "",
+                  group_id: int | None = None):
     """TestClient, который при входе в with сразу регистрируется."""
     from fastapi.testclient import TestClient
 
     class Authed(TestClient):
         def __enter__(self):
             super().__enter__()
-            register(self, login, role, code)
+            register(self, login, role, code, group_id)
             return self
 
     return Authed(app)

@@ -72,6 +72,15 @@ class Progress(BaseModel):
     score: float
 
 
+class CourseRef(BaseModel):
+    """Курс преподавателя, к которому относится вопрос (D5-12)."""
+
+    id: int
+    title: str
+    description: str
+    teacher: str  # ФИО преподавателя
+
+
 class QuestionCard(BaseModel):
     id: str
     title: str
@@ -80,6 +89,7 @@ class QuestionCard(BaseModel):
     requirements: list[str]  # что нужно написать в ответе
     bloom_target: BloomLevel
     progress: Progress | None  # None — студент ещё не отвечал
+    course: CourseRef | None = None  # None — общий курс из data/questions/
 
 
 class CriterionView(BaseModel):
@@ -252,7 +262,7 @@ def _current_cycle(store: Store) -> tuple[int, list[Evaluation], bool]:
     return cycle, history, is_final(len(history), history[-1])
 
 
-def _card(store: Store, card_id: str) -> QuestionCard:
+def _card(store: Store, card_id: str, course: CourseRef | None = None) -> QuestionCard:
     q = store.q
     _, history, final = _current_cycle(store)
     progress = None
@@ -262,7 +272,7 @@ def _card(store: Store, card_id: str) -> QuestionCard:
                             score=last.score)
     return QuestionCard(id=card_id, title=q.title, topic=q.topic, question=q.question,
                         requirements=q.requirements, bloom_target=q.bloom_target,
-                        progress=progress)
+                        progress=progress, course=course)
 
 
 def _attempt_view(
@@ -352,13 +362,21 @@ ANSWER_RESPONSES = {409: {"description": "Попытка уже идёт или 
 
 
 def _course(rt: Runtime, who: Account, question_id: str, q: Question | None = None) -> CourseStore:
-    return CourseStore(_db(rt), who.user_key, q or rt.question(question_id),
+    return CourseStore(_db(rt), who.user_key, q or rt.question(question_id, who),
                        teacher=who.role == "teacher")
 
 
 @router.get("/questions", response_model=list[QuestionCard])
 async def questions(rt: RuntimeDep, who: AccountDep) -> list[QuestionCard]:
-    return [_card(_course(rt, who, q.id, q), q.id) for q in rt.questions.values()]
+    """Общий курс (YAML), затем вопросы курсов, которые адресованы пользователю (D5-12)."""
+    courses = {c.course_id: CourseRef(id=c.course_id, title=c.title,
+                                      description=c.description, teacher=c.owner_name)
+               for c in _db(rt).courses()}
+    cards = [_card(_course(rt, who, q.id, q), q.id) for q in rt.base_questions.values()]
+    cards += [_card(_course(rt, who, i.question.id, i.question), i.question.id,
+                    courses.get(i.course_id))
+              for i in rt.course_items(who) if i.question.id not in rt.base_questions]
+    return cards
 
 
 @router.get("/questions/{question_id}", response_model=CycleState)

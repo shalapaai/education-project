@@ -21,9 +21,14 @@ def build_dispatcher(questions: dict[str, Question], db: Storage) -> Dispatcher:
 
     @dp.update.outer_middleware()
     async def course_questions(handler, event, data):
-        """Вопросы из YAML и опубликованные преподавателем в вебе (D5-11) — свежие на
-        каждое обновление: веб и бот — разные процессы, а база общая."""
+        """Вопросы из YAML и опубликованные преподавателями в вебе (D5-11) — свежие на
+        каждое обновление: веб и бот — разные процессы, а база общая.
+
+        questions — все (поиск по id, статистика преподавателя); open_questions — меню
+        студента: в Telegram группа неизвестна, поэтому только вопросы для всех (D5-12)."""
         data["questions"] = {**questions, **db.published_questions()}
+        data["open_questions"] = {**questions, **{i.question.id: i.question
+                                                  for i in db.visible_questions(None)}}
         return await handler(event, data)
 
     dp.include_router(teacher.router)  # раньше студенческого: пропускает только преподавателей

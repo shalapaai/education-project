@@ -71,37 +71,37 @@ def user_key(db: Storage, event: Message | CallbackQuery) -> str:
 
 
 @router.message(CommandStart())
-async def on_start(message: Message, state: FSMContext, questions: dict[str, Question]) -> None:
+async def on_start(message: Message, state: FSMContext, open_questions: dict[str, Question]) -> None:
     await state.clear()
     await message.answer(
         "Привет! Я проверяю, насколько хорошо понята тема: задаю вопрос, ты отвечаешь "
         "своими словами, а я разбираю ответ по критериям и подсказываю, что доработать."
         "\n\nВыбери вопрос:",
-        reply_markup=questions_keyboard(questions),
+        reply_markup=questions_keyboard(open_questions),
     )
 
 
 @router.message(Command("questions"))
-async def on_questions(message: Message, state: FSMContext, questions: dict[str, Question]) -> None:
+async def on_questions(message: Message, state: FSMContext, open_questions: dict[str, Question]) -> None:
     await state.clear()
-    await message.answer("Выбери вопрос:", reply_markup=questions_keyboard(questions))
+    await message.answer("Выбери вопрос:", reply_markup=questions_keyboard(open_questions))
 
 
 @router.callback_query(F.data == "menu")
-async def on_menu(query: CallbackQuery, state: FSMContext, questions: dict[str, Question]) -> None:
+async def on_menu(query: CallbackQuery, state: FSMContext, open_questions: dict[str, Question]) -> None:
     await state.clear()
-    await query.message.answer("Выбери вопрос:", reply_markup=questions_keyboard(questions))
+    await query.message.answer("Выбери вопрос:", reply_markup=questions_keyboard(open_questions))
     await query.answer()
 
 
 @router.callback_query(F.data.startswith("q:"))
 async def on_pick(
-    query: CallbackQuery, state: FSMContext, questions: dict[str, Question], db: Storage
+    query: CallbackQuery, state: FSMContext, open_questions: dict[str, Question], db: Storage
 ) -> None:
     if await state.get_state() == Answering.evaluating.state:
         await query.answer("Ещё проверяю предыдущий ответ…")
         return
-    q = questions.get(query.data.removeprefix("q:"))
+    q = open_questions.get(query.data.removeprefix("q:"))
     if q is None:
         await query.answer("Этого вопроса больше нет", show_alert=True)
         return
@@ -115,16 +115,16 @@ async def on_pick(
 
 @router.callback_query(F.data.startswith("retry:"))
 async def on_retry(
-    query: CallbackQuery, state: FSMContext, questions: dict[str, Question], db: Storage
+    query: CallbackQuery, state: FSMContext, open_questions: dict[str, Question], db: Storage
 ) -> None:
     if await state.get_state() == Answering.evaluating.state:
         await query.answer("Ещё проверяю предыдущий ответ…")
         return
-    q = questions.get(query.data.removeprefix("retry:"))
+    q = open_questions.get(query.data.removeprefix("retry:"))
     latest = db.latest_cycle(user_key(db, query), q.id) if q else None
     if q is None or latest is None or not latest[1]:
         await query.message.answer("Не нашёл прошлых попыток. Выбери вопрос:",
-                                   reply_markup=questions_keyboard(questions))
+                                   reply_markup=questions_keyboard(open_questions))
         await query.answer()
         return
     cycle, history = latest
@@ -148,7 +148,11 @@ async def on_answer(
     message: Message, state: FSMContext, bot: Bot, questions: dict[str, Question], db: Storage
 ) -> None:
     data = await state.get_data()
-    q = questions[data["question_id"]]
+    q = questions.get(data["question_id"])
+    if q is None:  # преподаватель убрал вопрос, пока студент писал ответ
+        await state.clear()
+        await message.answer("Этого вопроса больше нет. Выбери другой — /questions.")
+        return
     key = user_key(db, message)
     history = db.cycle_history(key, q.id, data["cycle"])
     if history and is_final(len(history), history[-1]):  # например, ответ пришёл дважды
@@ -222,7 +226,7 @@ async def on_not_text(message: Message) -> None:
 
 
 @router.message()
-async def on_other(message: Message, questions: dict[str, Question]) -> None:
+async def on_other(message: Message, open_questions: dict[str, Question]) -> None:
     await message.answer(
-        "Сначала выбери вопрос — потом пришли ответ.", reply_markup=questions_keyboard(questions)
+        "Сначала выбери вопрос — потом пришли ответ.", reply_markup=questions_keyboard(open_questions)
     )

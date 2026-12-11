@@ -9,6 +9,7 @@ from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.methods import (
+    AnswerCallbackQuery,
     EditMessageText,
     SendDocument,
     SendMessage,
@@ -335,3 +336,20 @@ def test_published_web_question_appears_in_bot(env) -> None:
     assert "q:qweb01" in buttons()
     card = sent(run(cb(2, TEACHER, "t:q:qweb01")))[-1].text
     assert "Понятия:" in card  # и преподаватель в боте видит рубрику
+
+
+def test_group_question_is_not_in_bot_menu(env) -> None:
+    """D5-12: в Telegram группа студента неизвестна — в меню только вопросы для всех."""
+    run, db = env
+    group = db.create_group("ПС-21", None)
+    course = db.create_course("Курс группы", "", None, [group.group_id])
+    open_course = db.create_course("Открытый курс", "", None, [])
+    for qid, course_id in (("qgroup", course), ("qopen", open_course)):
+        db.add_course_question(QUESTION.model_copy(update={"id": qid}), "manual", None,
+                               course_id, status="published")
+    menu = sent(run(msg(1, STUDENT, "/start")))[-1]
+    buttons = [b.callback_data for row in menu.reply_markup.inline_keyboard for b in row]
+    assert "q:qopen" in buttons and "q:qgroup" not in buttons
+    forged = run(cb(2, STUDENT, "q:qgroup"))  # кнопку подделали — вопрос не откроется
+    assert any(isinstance(r, AnswerCallbackQuery) and "больше нет" in r.text for r in forged)
+    assert "Понятия:" in sent(run(cb(3, TEACHER, "t:q:qgroup")))[-1].text  # статистика — по всем

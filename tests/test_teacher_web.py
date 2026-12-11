@@ -1,4 +1,4 @@
-"""D5-11: преподаватель в вебе — вопрос вручную и черновиком модели, публикация, защита рубрики."""
+"""D5-11, D5-12: преподаватель в вебе — вопрос вручную и черновиком модели, публикация, защита рубрики."""
 import json
 
 import pytest
@@ -48,6 +48,14 @@ def _client(db, *contents: str) -> TestClient:
     return TestClient(app)
 
 
+def _teacher(c: TestClient, login: str = "teacher", groups: list[int] = ()) -> dict:
+    """Преподаватель с курсом (D5-12); возвращает тело вопроса для этого курса."""
+    register(c, login, "teacher", CODE)
+    r = c.post(f"{T}/courses", json={"title": "Алгоритмы", "group_ids": list(groups)})
+    assert r.status_code == 201, r.text
+    return {**NEW, "course_id": r.json()["id"]}
+
+
 def _as(c: TestClient, login: str) -> None:
     c.cookies.clear()
     assert c.post("/api/web/auth/login", json={"login": login, "password": PASSWORD}).is_success
@@ -55,8 +63,8 @@ def _as(c: TestClient, login: str) -> None:
 
 def test_manual_question_draft_then_published(db) -> None:
     with _client(db, ASSESS, ASSESS) as c:
-        register(c, "teacher", "teacher", CODE)
-        created = c.post(f"{T}/questions", json=NEW)
+        body = _teacher(c)
+        created = c.post(f"{T}/questions", json=body)
         assert created.status_code == 201, created.text
         q = created.json()
         qid = q["id"]
@@ -87,7 +95,7 @@ def test_manual_question_draft_then_published(db) -> None:
         row = c.get(f"{T}/questions/{qid}").json()
         assert (row["students"], row["attempts"], row["editable"]) == (1, 1, False)
         # студенты уже отвечали — рубрику не меняем, вопрос не снимаем и не удаляем
-        assert c.put(f"{T}/questions/{qid}", json=NEW).status_code == 409
+        assert c.put(f"{T}/questions/{qid}", json=body).status_code == 409
         assert c.post(f"{T}/questions/{qid}/unpublish").status_code == 409
         assert c.delete(f"{T}/questions/{qid}").status_code == 409
     assert qid in db.published_questions()
@@ -95,9 +103,9 @@ def test_manual_question_draft_then_published(db) -> None:
 
 def test_edit_unpublish_delete_draft(db) -> None:
     with _client(db) as c:
-        register(c, "teacher", "teacher", CODE)
-        qid = c.post(f"{T}/questions", json=NEW).json()["id"]
-        changed = c.put(f"{T}/questions/{qid}", json={**NEW, "title": "Куча"}).json()
+        body = _teacher(c)
+        qid = c.post(f"{T}/questions", json=body).json()["id"]
+        changed = c.put(f"{T}/questions/{qid}", json={**body, "title": "Куча"}).json()
         assert changed["data"]["title"] == "Куча" and changed["data"]["id"] == qid
         c.post(f"{T}/questions/{qid}/publish")
         assert c.post(f"{T}/questions/{qid}/unpublish").json()["status"] == "draft"
@@ -108,7 +116,7 @@ def test_edit_unpublish_delete_draft(db) -> None:
 
 def test_validation_messages_in_russian(db) -> None:
     with _client(db) as c:
-        register(c, "teacher", "teacher", CODE)
+        body = _teacher(c)
         cases = [
             ({"concepts": []}, "Понятия"),
             ({"title": "x" * 41}, "Название: не длиннее 40"),
@@ -118,34 +126,37 @@ def test_validation_messages_in_russian(db) -> None:
             ({"reference_answer": ""}, "Эталонный ответ: не заполнено"),
         ]
         for patch, expected in cases:
-            r = c.post(f"{T}/questions", json={**NEW, **patch})
+            r = c.post(f"{T}/questions", json={**body, **patch})
             assert r.status_code == 422 and expected in r.json()["detail"], (patch, r.text)
     assert db.course_questions() == []
 
 
 def test_yaml_questions_are_read_only(db) -> None:
     with _client(db) as c:
-        register(c, "teacher", "teacher", CODE)
+        body = _teacher(c)
         rows = c.get(f"{T}/questions").json()
         assert rows[0]["id"] == QUESTION.id and rows[0]["status"] == "file"
         assert not rows[0]["editable"]
         detail = c.get(f"{T}/questions/{QUESTION.id}").json()
         assert detail["data"]["reference_answer"]  # можно посмотреть и сделать копию
-        assert c.put(f"{T}/questions/{QUESTION.id}", json=NEW).status_code == 409
+        assert c.put(f"{T}/questions/{QUESTION.id}", json=body).status_code == 409
         assert c.delete(f"{T}/questions/{QUESTION.id}").status_code == 409
 
 
 def test_drafts_from_lecture(db) -> None:
     with _client(db, PLAN, GENERATED, GENERATED) as c:
-        register(c, "teacher", "teacher", CODE)
-        r = c.post(f"{T}/generate", data={"topic": "Стек и очередь", "count": "3"},
+        course = _teacher(c)["course_id"]
+        r = c.post(f"{T}/generate", data={"topic": "Стек и очередь", "count": "3",
+                                          "course_id": str(course)},
                    files={"file": ("lecture.txt", LECTURE.encode(), "text/plain")})
         assert r.status_code == 201, r.text
         rows = r.json()
         assert len(rows) == 2 and {x["status"] for x in rows} == {"draft"}
         assert {x["source"] for x in rows} == {"lecture"} and rows[0]["id"] != rows[1]["id"]
         assert rows[0]["topic"] == "Стек и очередь"
+        assert {x["course_id"] for x in rows} == {course}
         detail = c.get(f"{T}/questions/{rows[0]['id']}").json()
         assert detail["data"]["concepts"][0]["id"] == "lifo"
-        assert c.post(f"{T}/generate", data={"topic": " "}).status_code == 422
+        assert c.post(f"{T}/generate", data={"topic": " ", "course_id": str(course)}
+                      ).status_code == 422
     assert db.published_questions() == {}  # без проверки преподавателем студенты не видят

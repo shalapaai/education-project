@@ -32,7 +32,9 @@ def _login(c: TestClient, login: str, password: str = PASSWORD):
 def test_register_login_logout(db) -> None:
     with _client(db) as c:
         assert c.get("/api/web/auth/me").status_code == 401
-        assert register(c, "Ivan.Petrov").json() == {"login": "Ivan.Petrov", "role": "student"}
+        assert register(c, "Ivan.Petrov").json() == {
+            "login": "Ivan.Petrov", "role": "student", "full_name": "Тест Тестов",
+            "group_id": None, "group": None}
         assert c.get("/api/web/auth/me").json()["role"] == "student"
         assert c.post("/api/web/auth/logout").status_code == 204
         assert c.get("/api/web/auth/me").status_code == 401
@@ -65,9 +67,11 @@ def test_bad_registrations(db) -> None:
             ({"login": "boris", "password": "short"}, 422),
             ({"login": "boris", "role": "teacher", "teacher_code": "wrong"}, 403),
             ({"login": "boris", "role": "admin"}, 422),
+            ({"login": "boris", "full_name": " Б "}, 422),  # без ФИО
+            ({"login": "boris", "group_id": 7}, 422),  # нет такой группы
         ]
         for patch, status in bad:
-            body = {"login": "x", "password": PASSWORD, **patch}
+            body = {"login": "x", "password": PASSWORD, "full_name": "Борис Б.", **patch}
             r = c.post("/api/web/auth/register", json=body)
             assert r.status_code == status, (patch, r.text)
             assert isinstance(r.json()["detail"], str) or status == 422
@@ -80,7 +84,8 @@ def test_teacher_needs_code(db) -> None:
         assert r.status_code == 403 and "закрыта" in r.json()["detail"]
     with _client(db) as c:
         register(c, "teacher", "teacher", CODE)
-        assert c.get("/api/web/auth/me").json() == {"login": "teacher", "role": "teacher"}
+        me = c.get("/api/web/auth/me").json()
+        assert (me["login"], me["role"], me["group"]) == ("teacher", "teacher", None)
         assert c.get("/api/web/teacher/questions").status_code == 200
     key = db.account_by_login("teacher")[0].user_key
     assert db.conn.execute("SELECT role FROM users WHERE user_key = ?", (key,)).fetchone()[0] \

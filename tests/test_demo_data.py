@@ -1,4 +1,4 @@
-"""Демо-база (scripts/demo_data.py): учётные записи, история попыток, очередь, черновик."""
+"""Демо-база (scripts/demo_data.py): группы, курсы, история попыток, очередь, черновик."""
 import importlib.util
 import sys
 from pathlib import Path
@@ -12,6 +12,10 @@ spec.loader.exec_module(demo)
 
 from api.auth import verify_password
 from storage import Storage, load_secret
+
+
+def key_of(db: Storage, login: str) -> str:
+    return db.account_by_login(login)[0].user_key
 
 
 def _run(monkeypatch, *args: str) -> None:
@@ -31,7 +35,16 @@ def test_demo_database(tmp_path, monkeypatch, capsys) -> None:
         assert db.students_count() == len(demo.STUDENTS)
         assert db.pending_reviews_count() > 0  # решения — за преподавателем
         assert db.published_questions() == {}
-        assert db.course_question("qdemo_heap").status == "draft"
+        draft = db.course_question("qdemo_heap")
+        assert draft.status == "draft"
+        assert [c.title for c in db.courses(owner_key=key_of(db, "teacher"))] == \
+            ["Структуры данных"]
+        assert draft.course_id == db.courses(owner_key=key_of(db, "teacher"))[0].course_id
+        assert db.courses(owner_key=key_of(db, "teacher2"))[0].questions == 0
+        anna = db.account_by_login("anna")[0]
+        assert (anna.full_name, anna.group) == ("Анна Смирнова", "ПС-21")
+        roster = db.group_students(anna.group_id, key_of(db, "teacher"))
+        assert len(roster) == 3 and all(s.attempts for s in roster)
         key = db.account_by_login("anna")[0].user_key
         cycle, history = db.latest_cycle(key, "hash_table")
         assert cycle == 1 and history[-1].score > history[0].score  # «было → стало»
