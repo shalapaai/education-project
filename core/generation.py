@@ -265,7 +265,7 @@ def to_question(data: dict[str, Any], qid: str, topic: str, material: str,
 
 
 async def generate_questions(
-    topic: str, material: str | None = None, count: int = 3,
+    topic: str, material: str | None = None, count: int = 1,
     client: AsyncOpenAI | None = None,
 ) -> list[Question]:
     """Вопросы с рубрикой по теме. material=None — по общим знаниям модели.

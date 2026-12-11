@@ -153,7 +153,7 @@ async function showCourse() {
 
 // ------------------------------------------------------------------ самопроверка
 
-const create = { topic: "", count: "3", file: null, busy: false, error: "", started: 0 };
+const create = { topic: "", count: "1", file: null, busy: false, error: "", started: 0 };
 
 async function showPractice() {
   setNav("practice");
@@ -859,7 +859,7 @@ function questionRow(r) {
     h("span", { class: `badge ${s.cls}` }, s.text));
 }
 
-const gen = { topic: "", count: "3", file: null, busy: false, error: "", started: 0, notice: "", open: false };
+const gen = { topic: "", count: "1", file: null, busy: false, error: "", started: 0, notice: "", open: false };
 
 function genForm(course, rows) {
   const rerender = () => renderCourseAdmin(course, rows);

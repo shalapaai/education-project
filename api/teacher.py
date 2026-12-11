@@ -456,7 +456,7 @@ async def generate_drafts(
     t: TeacherDep,
     course_id: Annotated[int, Form()],
     topic: Annotated[str, Form(max_length=MAX_TOPIC_CHARS)] = "",
-    count: Annotated[int, Form(ge=MIN_QUESTIONS, le=MAX_QUESTIONS)] = 3,
+    count: Annotated[int, Form(ge=MIN_QUESTIONS, le=MAX_QUESTIONS)] = 1,
     file: Annotated[UploadFile | None, File()] = None,
 ) -> list[QuestionRow]:
     """Черновики вопросов с рубрикой по лекции преподавателя или по теме — в курс course_id
