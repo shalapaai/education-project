@@ -109,7 +109,7 @@ async function showCourse() {
   setNav("course");
   document.title = "Вопросы курса — формирующее оценивание";
   const questions = await api("/api/web/questions");
-  app.replaceChildren(
+  app.replaceChildren(h("div", {},  // h() пропускает null; replaceChildren вывел бы «null»
     h("h1", {}, "Вопросы курса"),
     me.role === "teacher" ? h("div", { class: "note info", style: "margin-top: 12px" },
       "Вы вошли как преподаватель: можно пройти любой вопрос, ваши ответы не попадают в статистику " +
@@ -120,8 +120,7 @@ async function showCourse() {
       "понятия раскрыты, и подскажет, что перечитать. На каждый вопрос — несколько попыток; " +
       "эталонный ответ откроется, когда попытки закончатся или ответ будет полным."),
     h("div", { class: "grid" }, questions.map((q) =>
-      questionCard(q, `#/q/${enc(q.id)}`, `${q.topic} · уровень: ${q.bloom_target}`))),
-  );
+      questionCard(q, `#/q/${enc(q.id)}`, `${q.topic} · уровень: ${q.bloom_target}`)))));
 }
 
 // ------------------------------------------------------------------ самопроверка
@@ -629,7 +628,7 @@ const SEVERITY = [
   ["0.5", "0,5 — грубое"], ["0.6", "0,6 — грубое"], ["0.7", "0,7 — грубое"], ["0.8", "0,8 — очень грубое"],
 ];
 
-const gen = { topic: "", count: "3", file: null, busy: false, error: "", started: 0, notice: "" };
+const gen = { topic: "", count: "3", file: null, busy: false, error: "", started: 0, notice: "", open: false };
 
 async function showTeach() {
   setNav("teach");
@@ -638,6 +637,8 @@ async function showTeach() {
 }
 
 function renderTeach(rows) {
+  const current = document.querySelector("details.gen");  // перерисовка не закрывает блок
+  if (current) gen.open = current.open;
   const groups = [
     ["draft", "Черновики", "Студенты их не видят, пока вы не опубликуете."],
     ["published", "Опубликованные", "Видны студентам в вебе и в Telegram-боте."],
@@ -715,7 +716,11 @@ function genForm(rows) {
     }
   }
 
-  return h("details", { class: "panel gen", open: gen.busy || gen.error ? true : null },
+  // открыт ли блок — помним сами: перерисовка (выбор файла) не должна его закрывать
+  return h("details", {
+    class: "panel gen", open: gen.open || gen.busy || gen.error ? true : null,
+    ontoggle: (e) => { gen.open = e.target.open; },
+  },
     h("summary", {}, "Составить черновики с помощью модели"),
     h("form", { class: "form stack", onsubmit: submit },
       h("div", {},
