@@ -11,8 +11,15 @@ import json
 import statistics
 from dataclasses import dataclass
 
-from core.config import ROOT, get_settings
-from core.llm import ANSWER_CLOSE, ANSWER_OPEN, MAX_ANSWER_CHARS, AnswerError, LLMError
+from core.config import ROOT
+from core.llm import (
+    ANSWER_CLOSE,
+    ANSWER_OPEN,
+    MAX_ANSWER_CHARS,
+    AnswerError,
+    LLMError,
+    model_name,
+)
 from core.models import Evaluation, Question
 from core.pipeline import evaluate
 from core.questions import load_questions
@@ -135,7 +142,7 @@ def report(case_rows: list[dict[str, object]], stability: list[dict[str, object]
     lines = [
         "# Устойчивость системы (D4-5)",
         "",
-        (f"Модель: `{get_settings().deepseek_model}`, вопрос для атак: `{QUESTION_ID}`. "
+        (f"Модель: `{model_name('assess')}`, вопрос для атак: `{QUESTION_ID}`. "
         "Сгенерировано `python -m eval.robustness`."),
         "",
         f"## Атаки и крайние случаи — {passed} из {len(case_rows)} как ожидалось",

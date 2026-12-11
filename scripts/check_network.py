@@ -47,21 +47,32 @@ def telegram() -> str:
 
 
 def deepseek() -> str:
+    """Ключ, модели обеих ролей (оценка и составление вопросов) и баланс."""
     s = get_settings()
+    listed: dict[tuple[str, str], list[str]] = {}  # (адрес, ключ) → модели
+    for role in ("assess", "generate"):
+        cfg = s.llm(role)
+        endpoint = (cfg.base_url, cfg.api_key.get_secret_value())
+        if endpoint not in listed:
+            headers = {"Authorization": f"Bearer {endpoint[1]}"}
+            r = httpx.get(f"{cfg.base_url}/models", headers=headers, timeout=TIMEOUT)
+            if r.status_code == 401:
+                raise RuntimeError(f"ключ для {cfg.base_url} не принят (401) — проверь "
+                                   "DEEPSEEK_API_KEY или ключ роли")
+            r.raise_for_status()
+            listed[endpoint] = [m["id"] for m in r.json().get("data", [])]
+        if cfg.model not in listed[endpoint]:
+            raise RuntimeError(f"модели {cfg.model!r} ({role}) нет среди {listed[endpoint]}")
     headers = {"Authorization": f"Bearer {s.deepseek_api_key.get_secret_value()}"}
-    r = httpx.get(f"{s.deepseek_base_url}/models", headers=headers, timeout=TIMEOUT)
-    if r.status_code == 401:
-        raise RuntimeError("ключ не принят (401) — проверь DEEPSEEK_API_KEY")
-    r.raise_for_status()
-    models = [m["id"] for m in r.json().get("data", [])]
-    if s.deepseek_model not in models:
-        raise RuntimeError(f"модели {s.deepseek_model!r} нет среди {models}")
     balance = httpx.get(f"{s.deepseek_base_url}/user/balance", headers=headers,
                         timeout=TIMEOUT).json()
     infos = balance.get("balance_infos") or [{}]
     if not balance.get("is_available", True):
         raise RuntimeError("баланс исчерпан — пополни счёт DeepSeek")
-    return (f"модель {s.deepseek_model}, баланс "
+    assess, generate = s.llm("assess").model, s.llm("generate").model
+    models = (f"модель {assess}" if assess == generate
+              else f"оценка — {assess}, вопросы — {generate}")
+    return (f"{models}, баланс "
             f"{infos[0].get('total_balance', '?')} {infos[0].get('currency', '')}")
 
 

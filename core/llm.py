@@ -10,9 +10,9 @@ import time
 from functools import lru_cache
 
 from openai import AsyncOpenAI
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 
-from core.config import get_settings
+from core.config import LLMRole, get_settings
 from core.models import BLOOM_ORDER, NEW_MISCONCEPTION, LLMAssessment, Question
 
 log = logging.getLogger(__name__)
@@ -151,15 +151,25 @@ def build_user_prompt(question: Question, answer: str, material: str | None = No
 Оцени ответ студента и верни json по формату из инструкции."""
 
 
+def get_client(role: LLMRole = "assess") -> AsyncOpenAI:
+    """Клиент для роли модели; роли с одинаковым адресом и ключом делят один клиент."""
+    cfg = get_settings().llm(role)
+    return _client(cfg.base_url, cfg.api_key)
+
+
 @lru_cache
-def get_client() -> AsyncOpenAI:
-    s = get_settings()
+def _client(base_url: str, api_key: SecretStr) -> AsyncOpenAI:
     return AsyncOpenAI(
-        api_key=s.deepseek_api_key.get_secret_value(),
-        base_url=s.deepseek_base_url,
+        api_key=api_key.get_secret_value(),
+        base_url=base_url,
         timeout=60,
         max_retries=2,  # сетевые сбои, 429 и 5xx SDK повторяет сам
     )
+
+
+def model_name(role: LLMRole) -> str:
+    """Какая модель выполняет роль — для запросов и подписи сохранённых оценок."""
+    return get_settings().llm(role).model
 
 
 async def assess(
@@ -169,7 +179,7 @@ async def assess(
     material: str | None = None,
 ) -> LLMAssessment:
     """Оценивает ответ студента. AnswerError — ответ нельзя оценивать, LLMError — сбой модели."""
-    client = client or get_client()
+    client = client or get_client("assess")
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": build_user_prompt(question, answer, material)},
@@ -178,7 +188,7 @@ async def assess(
     for attempt in range(1, ATTEMPTS + 1):
         t0 = time.perf_counter()
         resp = await client.chat.completions.create(
-            model=get_settings().deepseek_model,
+            model=model_name("assess"),
             messages=messages,
             response_format={"type": "json_object"},
             temperature=0,

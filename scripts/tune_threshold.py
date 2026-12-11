@@ -14,9 +14,9 @@ import hashlib
 import numpy as np
 import yaml
 
-from core.config import ROOT, get_settings
+from core.config import ROOT
 from core.embeddings import concept_coverage
-from core.llm import SYSTEM_PROMPT, assess
+from core.llm import SYSTEM_PROMPT, assess, model_name
 from core.models import LLMAssessment, Question
 from core.questions import load_questions
 
@@ -26,7 +26,7 @@ CACHE = ROOT / "eval" / "cache" / "llm"
 
 async def cached_assess(q: Question, answer: str) -> LLMAssessment:
     """Кеш по вопросу, ответу, модели и промпту: изменится промпт — кеш не подхватится."""
-    raw = f"{q.model_dump_json()}\0{answer}\0{get_settings().deepseek_model}\0{SYSTEM_PROMPT}"
+    raw = f"{q.model_dump_json()}\0{answer}\0{model_name('assess')}\0{SYSTEM_PROMPT}"
     key = hashlib.sha256(raw.encode()).hexdigest()[:24]
     path = CACHE / f"{q.id}-{key}.json"
     if path.exists():

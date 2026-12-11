@@ -25,7 +25,7 @@ from openai import OpenAIError
 from bot.render import render_evaluation, render_question, render_reference, render_retry
 from core.config import get_settings
 from core.formative import MAX_ATTEMPTS, AttemptSummary, is_final
-from core.llm import AnswerError, LLMError
+from core.llm import AnswerError, LLMError, model_name
 from core.models import Criteria, Evaluation, Question
 from core.pipeline import evaluate
 from core.visual import render_images
@@ -180,7 +180,7 @@ async def on_answer(
         return
     # Попытка засчитана только сейчас: короткий ответ и сбой модели попытку не тратят
     teacher = is_teacher(message)
-    saved = db.save_attempt(key, q.id, data["cycle"], e, get_settings().deepseek_model,
+    saved = db.save_attempt(key, q.id, data["cycle"], e, model_name("assess"),
                             chat_id=message.chat.id, allow_review=not teacher)
     final = is_final(attempt, e)
     await state.set_state(None)  # question_id и cycle остаются для «Попытка N»

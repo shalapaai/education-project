@@ -24,8 +24,7 @@ from typing import Any
 from openai import AsyncOpenAI, OpenAIError
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from core.config import get_settings
-from core.llm import get_client
+from core.llm import get_client, model_name
 from core.models import BLOOM_ORDER, NEW_MISCONCEPTION, Question
 
 log = logging.getLogger(__name__)
@@ -180,7 +179,7 @@ async def _ask_json(client: AsyncOpenAI, system: str, user: str, max_tokens: int
     last_error = ""
     for attempt in range(1, ATTEMPTS + 1):
         resp = await client.chat.completions.create(
-            model=get_settings().deepseek_model, messages=messages,
+            model=model_name("generate"), messages=messages,
             response_format={"type": "json_object"}, temperature=TEMPERATURE,
             max_tokens=max_tokens,
         )
@@ -272,7 +271,7 @@ async def generate_questions(
     """Вопросы с рубрикой по теме. material=None — по общим знаниям модели.
 
     GenerationError — не получилось ни одного вопроса."""
-    client = client or get_client()
+    client = client or get_client("generate")
     topic = " ".join(topic.split())[:MAX_TOPIC_CHARS] or "Тема"
     count = max(MIN_QUESTIONS, min(MAX_QUESTIONS, count))
     parts = sections(material) if material else []

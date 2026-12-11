@@ -38,10 +38,10 @@ from pydantic import BaseModel, Field
 
 from api.auth import AccountDep, UserDep
 from api.runtime import Runtime, RuntimeDep
-from core.config import get_settings
 from core.formative import MAX_ATTEMPTS, criteria_deltas, is_final
 from core.generation import MAX_QUESTIONS, MIN_QUESTIONS, GenerationError, generate_questions
 from core.lectures import MAX_FILE_BYTES, LectureError, extract_text
+from core.llm import model_name
 from core.models import BloomLevel, Evaluation, Question, Verdict
 from core.open_sources import OpenSourceError, wikipedia
 from core.scoring import scored_criteria
@@ -211,7 +211,7 @@ class CourseStore:
         return self.db.cycle_reviews(self.key, self.q.id, cycle)
 
     def save(self, cycle: int, e: Evaluation) -> None:
-        self.db.save_attempt(self.key, self.q.id, cycle, e, get_settings().deepseek_model,
+        self.db.save_attempt(self.key, self.q.id, cycle, e, model_name("assess"),
                              allow_review=not self.teacher)
 
 
@@ -244,7 +244,7 @@ class PracticeStore:
 
     def save(self, cycle: int, e: Evaluation) -> None:
         self.db.save_practice_attempt(self.info.set_id, self.idx, cycle, e,
-                                      get_settings().deepseek_model)
+                                      model_name("assess"))
 
 
 Store = CourseStore | PracticeStore

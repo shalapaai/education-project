@@ -30,8 +30,8 @@ from typing import Literal
 from openai import AsyncOpenAI
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
-from core.config import ROOT, get_settings
-from core.llm import get_client
+from core.config import ROOT
+from core.llm import get_client, model_name
 from core.models import Question
 from core.questions import load_questions
 
@@ -138,13 +138,13 @@ async def generate_for(
 ) -> GeneratedSet:
     """8 ответов на вопрос; с кешем на диске и одним повтором при невалидном json."""
     prompt = build_prompt(q)
-    model = get_settings().deepseek_model
+    model = model_name("generate")
     key = hashlib.sha256(f"{prompt}\0{model}\0{temperature}".encode()).hexdigest()[:24]
     path = CACHE / f"{q.id}-{key}.json"
     if path.exists():
         return GeneratedSet.model_validate_json(path.read_text(encoding="utf-8"))
 
-    client = client or get_client()
+    client = client or get_client("generate")
     messages = [{"role": "user", "content": prompt}]
     error = ""
     for attempt in (1, 2):
