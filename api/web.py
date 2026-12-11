@@ -557,9 +557,23 @@ async def practice_image(
 # --------------------------------------------------------------------------- статика
 
 
+REVALIDATE = {"Cache-Control": "no-cache"}
+
+
+class RevalidatedStatic(StaticFiles):
+    """Статика с «no-cache»: браузер каждый раз сверяет файл по ETag (не изменился — 304).
+    Без заголовка он сам решает, сколько хранить копию, и после обновления сайта мог
+    часами показывать старые style.css и app.js при новом index.html."""
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers.update(REVALIDATE)
+        return response
+
+
 def mount_static(app: FastAPI) -> None:
     @app.get("/", include_in_schema=False)
     async def index() -> FileResponse:
-        return FileResponse(STATIC / "index.html")
+        return FileResponse(STATIC / "index.html", headers=REVALIDATE)
 
-    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    app.mount("/static", RevalidatedStatic(directory=STATIC), name="static")

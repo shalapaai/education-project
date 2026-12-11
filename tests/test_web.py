@@ -44,7 +44,13 @@ def test_index_and_static_served(db) -> None:
         page = c.get("/")
         assert page.status_code == 200 and "/static/app.js" in page.text
         assert c.get("/static/app.js").status_code == 200
-        assert c.get("/static/style.css").status_code == 200
+        css = c.get("/static/style.css")
+        assert css.status_code == 200
+        # D5-14: браузер сверяет файлы при каждом открытии — новый дизайн виден сразу
+        assert page.headers["cache-control"] == css.headers["cache-control"] == "no-cache"
+        again = c.get("/static/style.css", headers={"If-None-Match": css.headers["etag"]})
+        assert again.status_code == 304  # не изменился — тело не передаётся
+        assert c.get("/static/fonts/golos-text-cyrillic.woff2").status_code == 200
 
 
 def test_web_needs_login(db) -> None:
