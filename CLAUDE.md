@@ -30,6 +30,7 @@ python -m eval.robustness          # атаки, крайние случаи, р
 python -m eval.plots               # графики для защиты → docs/figures/*.png
 python -m bot.main                 # запуск бота
 python -m api                      # веб-интерфейс http://127.0.0.1:8000, Swagger — /docs
+python scripts/demo_data.py        # демо-база data/demo.db (без LLM); запуск: DATABASE_PATH=data/demo.db
 docker compose up -d --build       # бот в Docker (+ --profile api); см. docs/DEPLOY.md
 pytest                             # тесты
 ruff check .                       # линтер
