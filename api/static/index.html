@@ -19,10 +19,14 @@
         <span class="brand-sub">Алгоритмы и структуры данных</span>
       </span>
     </a>
-    <nav class="nav" aria-label="Разделы">
-      <a href="#/" data-section="course">Вопросы курса</a>
-      <a href="#/practice" data-section="practice">Самопроверка</a>
-    </nav>
+    <div class="topbar-right">
+      <nav class="nav" aria-label="Разделы" hidden>
+        <a href="#/" data-section="course">Вопросы курса</a>
+        <a href="#/practice" data-section="practice">Самопроверка</a>
+        <a href="#/teach" data-section="teach" data-role="teacher" hidden>Управление вопросами</a>
+      </nav>
+      <div id="user" class="user"></div>
+    </div>
     </div>
   </header>
   <main id="app" class="container" aria-live="polite">

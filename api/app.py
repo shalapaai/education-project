@@ -9,8 +9,10 @@ HTTP API (D5-1), без пользователей — для интеграци
 - GET  /questions/{id}        — один вопрос;
 - POST /evaluate              — оценка ответа: Evaluation целиком. Попытки не сохраняются.
 
-Веб-интерфейс студента (D5-9) — api/web.py и api/static/: страница на «/», её запросы
-под /api/web/ — с сессией в cookie, попытками в базе бота и формирующим циклом.
+Веб-интерфейс (D5-9, D5-11) — api/static/ на «/», запросы под /api/web/:
+- api/auth.py — вход студента и преподавателя по логину и паролю, сессия в cookie;
+- api/web.py — вопросы курса и самопроверка, попытки в базе бота;
+- api/teacher.py — преподаватель добавляет, правит и публикует вопросы курса.
 
 Лекции для RAG берутся из базы бота, поэтому оценка совпадает с ботовой.
 Каждая оценка стоит денег: если задан API_TOKEN, /evaluate требует заголовок
@@ -28,7 +30,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from openai import AsyncOpenAI
 from pydantic import BaseModel, Field
 
-from api import web
+from api import auth, teacher, web
 from api.runtime import Runtime, RuntimeDep
 from core.config import get_settings
 from core.models import BloomLevel, Evaluation, Question
@@ -83,6 +85,7 @@ def create_app(
     client: AsyncOpenAI | None = None,
     use_embeddings: bool = True,
     api_token: str | None = None,
+    teacher_code: str | None = None,
 ) -> FastAPI:
     """Без аргументов всё берётся из настроек, как в боте; тесты передают questions и db."""
     from_settings = questions is None
@@ -94,10 +97,15 @@ def create_app(
         else:
             configured = get_settings().api_token
             token = configured.get_secret_value() if configured else ""
+        if teacher_code is None:
+            configured = get_settings().teacher_code if from_settings else None
+            code = configured.get_secret_value() if configured else ""
+        else:
+            code = teacher_code
         rt = Runtime(
-            questions=load_questions() if from_settings else questions,
+            base_questions=load_questions() if from_settings else questions,
             db=_open_storage() if from_settings else db,
-            client=client, token=token,
+            client=client, token=token, teacher_code=code,
         )
         if use_embeddings:
             try:  # прогрев, как в боте: иначе первый запрос ждал бы загрузку модели
@@ -156,7 +164,9 @@ def create_app(
     async def evaluate_answer(body: EvaluateRequest, rt: RuntimeDep) -> Evaluation:
         return await rt.evaluate(rt.question(body.question_id), body.answer)
 
+    app.include_router(auth.router)
     app.include_router(web.router)
+    app.include_router(teacher.router)
     web.mount_static(app)
     return app
 

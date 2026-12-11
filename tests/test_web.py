@@ -2,7 +2,7 @@
 import json
 
 import pytest
-from conftest import FakeClient
+from conftest import FakeClient, authed_client, register
 from test_bot import LLM_JSON, QUESTION
 
 pytest.importorskip("fastapi")
@@ -32,7 +32,7 @@ def db():
 def _client(db, *contents: str) -> tuple[TestClient, FakeClient]:
     fake = FakeClient(*contents)
     app = create_app({QUESTION.id: QUESTION}, db=db, client=fake, use_embeddings=False)
-    return TestClient(app), fake
+    return authed_client(app), fake
 
 
 def _answer(c: TestClient, cycle: int, text: str = ANSWER):
@@ -47,14 +47,14 @@ def test_index_and_static_served(db) -> None:
         assert c.get("/static/style.css").status_code == 200
 
 
-def test_session_cookie_is_set_once(db) -> None:
-    with _client(db)[0] as c:
-        first = c.get("/api/web/questions")
-        assert first.status_code == 200
-        assert "fa_session" in first.cookies and "httponly" in first.headers["set-cookie"].lower()
-        assert first.json()[0]["progress"] is None
-        second = c.get("/api/web/questions")
-        assert "set-cookie" not in second.headers  # сессия уже есть — новую не заводим
+def test_web_needs_login(db) -> None:
+    app = create_app({QUESTION.id: QUESTION}, db=db, use_embeddings=False)
+    with TestClient(app) as c:
+        for url in ("/api/web/questions", BASE, "/api/web/practice"):
+            assert c.get(url).status_code == 401
+        r = register(c)
+        assert "fa_auth" in r.cookies and "httponly" in r.headers["set-cookie"].lower()
+        assert c.get("/api/web/questions").json()[0]["progress"] is None
 
 
 def test_attempts_then_reference(db) -> None:
@@ -134,11 +134,9 @@ def test_images_only_for_own_attempts(db) -> None:
             assert r.status_code == 200 and r.content.startswith(b"\x89PNG")
         assert c.get(f"{BASE}/cycles/1/attempts/3/radar.png").status_code == 404
         assert c.get(f"{BASE}/cycles/1/attempts/1/other.png").status_code == 404
-        session = c.cookies.get("fa_session")
         c.cookies.clear()
-        assert c.get(a2["radar_url"]).status_code == 404  # без сессии
-        c.get("/api/web/questions")  # новый браузер — новая сессия
-        assert c.cookies.get("fa_session") != session
+        assert c.get(a2["radar_url"]).status_code == 401  # без входа
+        register(c, "student2")
         assert c.get(a2["radar_url"]).status_code == 404  # чужая попытка
 
 

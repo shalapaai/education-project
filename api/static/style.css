@@ -46,6 +46,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html { -webkit-text-size-adjust: 100%; }
 body {
   margin: 0;
@@ -251,3 +252,68 @@ input[type="text"]:focus, select:focus { outline: 2px solid var(--accent); outli
 }
 .visually-hidden:focus-visible + label { outline: 2px solid var(--accent); outline-offset: 2px; }
 label.btn { display: inline-block; }
+
+/* вход и шапка (D5-11) */
+.topbar-right { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.user-box { display: inline-flex; align-items: center; gap: 10px; font-size: .9rem; }
+.user-name { font-weight: 600; max-width: 16ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.auth { max-width: 440px; margin: 32px auto 0; }
+.auth .btn.wide { width: 100%; }
+input[type="password"] {
+  width: 100%; font: inherit; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px;
+}
+input[type="password"]:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: transparent; }
+.roles { border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; display: flex; gap: 20px; flex-wrap: wrap; }
+.roles legend { font-weight: 600; padding: 0 4px; }
+.form .radio { display: inline-flex; align-items: center; gap: 8px; font-weight: 500; margin: 0; cursor: pointer; }
+
+/* преподаватель: список вопросов */
+.page-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+a.btn { display: inline-block; text-decoration: none; }
+.table {
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: var(--shadow); overflow: hidden;
+}
+.trow {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 16px; align-items: center;
+  padding: 14px 18px; color: inherit; text-decoration: none;
+}
+.trow + .trow { border-top: 1px solid var(--line); }
+.trow:hover, .trow:focus-visible { background: var(--surface-2); }
+.trow-title { font-weight: 600; }
+@media (max-width: 640px) { .trow { grid-template-columns: 1fr auto; } .trow-stat { display: none; } }
+details.gen { border-top: 1px solid var(--line); padding: 16px 20px; }
+details.gen[open] summary { margin-bottom: 16px; }
+details.gen summary { font-weight: 600; font-size: 1rem; }
+
+/* преподаватель: редактор вопроса */
+.cols { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+@media (max-width: 640px) { .cols { grid-template-columns: 1fr; } }
+textarea.short { min-height: 96px; }
+.rubric + .rubric { border-top: 1px solid var(--line); padding-top: 16px; }
+.rubric h3 { margin-bottom: 2px; }
+.rubric .hint { margin: 0 0 10px; }
+.rows { display: grid; gap: 8px; margin-bottom: 10px; }
+.row { display: grid; gap: 8px; align-items: center; }
+.row-concept { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) 36px; }
+.row-relation { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) 36px; }
+.row-misconception { grid-template-columns: minmax(0, 3fr) minmax(0, 1.2fr) 36px; }
+.row select { width: 100%; }
+@media (max-width: 640px) {
+  .row-concept, .row-relation, .row-misconception { grid-template-columns: 1fr 36px; }
+  .row > :not(.icon-btn) { grid-column: 1; }
+  .row > .icon-btn { grid-column: 2; grid-row: 1; }
+}
+.icon-btn {
+  width: 36px; height: 36px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface);
+  color: var(--ink-2); cursor: pointer; font: inherit;
+}
+.icon-btn:hover { color: var(--bad); border-color: var(--bad); }
+.small-btn { padding: 6px 12px; font-size: .9rem; }
+.sticky-actions {
+  position: sticky; bottom: 0; z-index: 5; padding: 12px 0;
+  background: linear-gradient(to bottom, transparent, var(--page) 30%);
+}
+input:disabled, textarea:disabled, select:disabled { opacity: .75; }
+@media (max-width: 640px) { .sticky-actions { position: static; background: none; } }

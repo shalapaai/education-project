@@ -2,7 +2,7 @@
 import json
 
 import pytest
-from conftest import FakeClient
+from conftest import FakeClient, authed_client, register
 from test_bot import QUESTION
 
 pytest.importorskip("fastapi")
@@ -48,7 +48,7 @@ def db():
 def _client(db, *contents: str) -> tuple[TestClient, FakeClient]:
     fake = FakeClient(*contents)
     app = create_app({QUESTION.id: QUESTION}, db=db, client=fake, use_embeddings=False)
-    return TestClient(app), fake
+    return authed_client(app), fake
 
 
 def _upload(c: TestClient, name: str = "stack_lecture.txt", data: bytes | None = None,
@@ -105,7 +105,8 @@ def test_without_file_uses_wikipedia_or_model(db, monkeypatch) -> None:
         monkeypatch.setattr(web, "wikipedia", wiki_down)
         s = c.post("/api/web/practice", data={"topic": "Стек", "count": "3"}).json()
         assert s["source_kind"] == "model" and "Общие знания модели" in s["source_title"]
-        _, items = db.practice_set(db.web_user_key(c.cookies["fa_session"]), s["id"])
+        key = db.account_by_login("student1")[0].user_key
+        _, items = db.practice_set(key, s["id"])
         assert items[0].material.startswith("Конспект модели")
     assert "Материала нет" in fake.calls[3]["messages"][1]["content"]
 
@@ -133,13 +134,13 @@ def test_sets_are_private_and_deletable(db, monkeypatch) -> None:
         a1 = c.post(f"{q_url}/answer", json={"answer": "Стек — LIFO.", "cycle": 1}).json()
         radar = a1["attempts"][0]["radar_url"]
         assert c.get(f"/api/web/practice/{s['id']}/questions/9").status_code == 404
-        mine = c.cookies["fa_session"]
+        mine = c.cookies["fa_auth"]
         c.cookies.clear()
-        c.get("/api/web/practice")  # другой браузер
+        register(c, "student2")  # другой студент
         assert c.get(f"/api/web/practice/{s['id']}").status_code == 404
         assert c.get(radar).status_code == 404
         assert c.delete(f"/api/web/practice/{s['id']}").status_code == 404  # чужой
         c.cookies.clear()
-        c.cookies.set("fa_session", mine)
+        c.cookies.set("fa_auth", mine)
         assert c.delete(f"/api/web/practice/{s['id']}").status_code == 204
         assert c.get("/api/web/practice").json() == []

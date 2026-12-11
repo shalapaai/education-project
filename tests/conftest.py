@@ -15,3 +15,27 @@ class FakeClient:
         msg = SimpleNamespace(content=self.contents.pop(0))
         return SimpleNamespace(
             choices=[SimpleNamespace(message=msg, finish_reason="stop")], usage=None)
+
+
+PASSWORD = "password123"
+
+
+def register(c, login: str = "student1", role: str = "student", code: str = ""):
+    """Регистрация в вебе (D5-11); клиент получает cookie входа."""
+    r = c.post("/api/web/auth/register", json={
+        "login": login, "password": PASSWORD, "role": role, "teacher_code": code})
+    assert r.status_code == 201, r.text
+    return r
+
+
+def authed_client(app, login: str = "student1", role: str = "student", code: str = ""):
+    """TestClient, который при входе в with сразу регистрируется."""
+    from fastapi.testclient import TestClient
+
+    class Authed(TestClient):
+        def __enter__(self):
+            super().__enter__()
+            register(self, login, role, code)
+            return self
+
+    return Authed(app)

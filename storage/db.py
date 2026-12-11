@@ -1,4 +1,5 @@
 """Хранилище на SQLite (D3-1): пользователи, попытки, оценки, проверки преподавателя.
+Веб (D5-11): учётные записи, сессии входа и вопросы, добавленные преподавателем.
 
 Приватность:
 - Telegram ID не хранится: вместо него user_key = HMAC-SHA256(секрет, id). Секрет
@@ -6,6 +7,8 @@
   базе ID не восстановить перебором.
 - Студент веб-интерфейса — случайный идентификатор сессии из cookie; в базе тоже только
   HMAC от него (с префиксом «web:», чтобы не пересечься с числовыми Telegram ID).
+- Учётная запись веба (D5-11): логин и хеш пароля (scrypt, считает api.auth); сам пароль
+  не хранится. Сессия входа — хеш токена из cookie, сам токен есть только у браузера.
 - Чтобы отправить студенту исправленную оценку (D3-3), нужен chat_id. Он хранится
   только в строке ожидающей проверки и стирается, когда проверка завершена.
 
@@ -26,8 +29,8 @@ from core.models import Evaluation, LectureSource, Question
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 4  # 2: teacher_reviews.new_grade5 (D3-3); 3: лекции (D3-7);
-                    # 4: самопроверка студента (D5-10)
+SCHEMA_VERSION = 5  # 2: teacher_reviews.new_grade5 (D3-3); 3: лекции (D3-7);
+                    # 4: самопроверка студента (D5-10); 5: вход и вопросы преподавателя (D5-11)
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
     user_key   TEXT PRIMARY KEY,               -- HMAC от Telegram ID
@@ -119,6 +122,35 @@ CREATE TABLE IF NOT EXISTS practice_attempts (
     UNIQUE (set_id, idx, cycle, attempt_no)
 );
 
+-- Вход в веб (D5-11). user_key — тот же псевдоним, что в attempts: логин в попытки не
+-- попадает. Роль задаётся при регистрации; преподаватель — только по коду приглашения.
+CREATE TABLE IF NOT EXISTS accounts (
+    id            INTEGER PRIMARY KEY,
+    login         TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    password_hash TEXT NOT NULL,
+    user_key      TEXT NOT NULL UNIQUE REFERENCES users(user_key),
+    role          TEXT NOT NULL,               -- student | teacher
+    created_at    TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,               -- SHA-256 токена из cookie
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    expires_at TEXT NOT NULL
+);
+
+-- Вопросы курса, которые преподаватель добавил в вебе (D5-11). Вопросы из YAML живут в
+-- data/questions/ и сюда не попадают. Студенты видят только опубликованные.
+CREATE TABLE IF NOT EXISTS course_questions (
+    id         TEXT PRIMARY KEY,               -- Question.id
+    status     TEXT NOT NULL DEFAULT 'draft',  -- draft | published
+    source     TEXT NOT NULL DEFAULT 'manual', -- manual | lecture | wiki | model
+    data       TEXT NOT NULL,                  -- Question целиком, JSON
+    created_by TEXT REFERENCES users(user_key),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS attempts_by_user ON attempts (user_key, question_id, cycle);
 CREATE INDEX IF NOT EXISTS practice_sets_by_user ON practice_sets (user_key);
 CREATE INDEX IF NOT EXISTS reviews_by_status ON teacher_reviews (status);
@@ -203,6 +235,34 @@ class PracticeSetInfo:
     links: list[str]
     created_at: str
     questions: int
+
+
+@dataclass(frozen=True)
+class Account:
+    """Учётная запись веба (D5-11)."""
+
+    account_id: int
+    login: str
+    role: str  # student | teacher
+    user_key: str
+
+
+class AccountExists(ValueError):
+    """Логин уже занят."""
+
+
+QUESTION_STATUSES = ("draft", "published")
+
+
+@dataclass(frozen=True)
+class CourseQuestionInfo:
+    """Вопрос, добавленный преподавателем в вебе (D5-11)."""
+
+    question: Question
+    status: str  # draft | published
+    source: str  # manual | lecture | wiki | model
+    created_at: str
+    updated_at: str
 
 
 @dataclass(frozen=True)
@@ -554,6 +614,132 @@ class Storage:
                 (set_id, idx, cycle, attempt_no, model, evaluation.model_dump_json(), _now()),
             )
         return attempt_no
+
+    # ------------------------------------------------------------------ вход (D5-11)
+
+    @staticmethod
+    def _token_hash(token: str) -> str:
+        # токен — 256 случайных бит: перебор не грозит, хватает простого хеша
+        return hashlib.sha256(token.encode()).hexdigest()
+
+    def create_account(
+        self, login: str, password_hash: str, role: str, user_key: str | None = None
+    ) -> Account:
+        """Новая учётная запись. user_key — продолжить историю анонимного веб-студента
+        (если у этого псевдонима ещё нет учётной записи); иначе — новый псевдоним."""
+        if role not in ("student", "teacher"):
+            raise ValueError(f"неизвестная роль: {role}")
+        with self._transaction():
+            if self.conn.execute("SELECT 1 FROM accounts WHERE login = ?", (login,)).fetchone():
+                raise AccountExists(login)
+            if user_key is not None and self.conn.execute(
+                    "SELECT 1 FROM accounts WHERE user_key = ?", (user_key,)).fetchone():
+                user_key = None
+            if user_key is None:
+                user_key = secrets.token_hex(16)
+            self.conn.execute(
+                "INSERT INTO users (user_key, role, created_at) VALUES (?, ?, ?) "
+                "ON CONFLICT (user_key) DO UPDATE SET role = excluded.role",
+                (user_key, role, _now()))
+            account_id = self.conn.execute(
+                "INSERT INTO accounts (login, password_hash, user_key, role, created_at) "
+                "VALUES (?, ?, ?, ?, ?)", (login, password_hash, user_key, role, _now()),
+            ).lastrowid
+        return Account(account_id, login, role, user_key)
+
+    def account_by_login(self, login: str) -> tuple[Account, str] | None:
+        """Учётная запись и хеш пароля; None — нет такого логина."""
+        r = self.conn.execute(
+            "SELECT id, login, role, user_key, password_hash FROM accounts WHERE login = ?",
+            (login,)).fetchone()
+        if r is None:
+            return None
+        return Account(r["id"], r["login"], r["role"], r["user_key"]), r["password_hash"]
+
+    def has_web_user(self, user_key: str) -> bool:
+        return self.conn.execute(
+            "SELECT 1 FROM users WHERE user_key = ?", (user_key,)).fetchone() is not None
+
+    def create_session(self, account_id: int, token: str, expires_at: str) -> None:
+        with self._transaction():
+            self.conn.execute("DELETE FROM sessions WHERE expires_at < ?", (_now(),))
+            self.conn.execute(
+                "INSERT INTO sessions (token_hash, account_id, expires_at) VALUES (?, ?, ?)",
+                (self._token_hash(token), account_id, expires_at))
+
+    def session_account(self, token: str) -> Account | None:
+        r = self.conn.execute(
+            "SELECT a.id, a.login, a.role, a.user_key FROM sessions s "
+            "JOIN accounts a ON a.id = s.account_id WHERE s.token_hash = ? AND s.expires_at > ?",
+            (self._token_hash(token), _now())).fetchone()
+        return Account(r["id"], r["login"], r["role"], r["user_key"]) if r else None
+
+    def delete_session(self, token: str) -> None:
+        self.conn.execute("DELETE FROM sessions WHERE token_hash = ?", (self._token_hash(token),))
+
+    # ------------------------------------------------------------------ вопросы преподавателя (D5-11)
+
+    def add_course_question(
+        self, q: Question, source: str, created_by: str | None, status: str = "draft"
+    ) -> None:
+        if status not in QUESTION_STATUSES:
+            raise ValueError(f"неизвестный статус вопроса: {status}")
+        self.conn.execute(
+            "INSERT INTO course_questions (id, status, source, data, created_by, created_at, "
+            "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (q.id, status, source, q.model_dump_json(), created_by, _now(), _now()))
+
+    def update_course_question(self, q: Question) -> bool:
+        return self.conn.execute(
+            "UPDATE course_questions SET data = ?, updated_at = ? WHERE id = ?",
+            (q.model_dump_json(), _now(), q.id)).rowcount > 0
+
+    def set_course_question_status(self, question_id: str, status: str) -> bool:
+        if status not in QUESTION_STATUSES:
+            raise ValueError(f"неизвестный статус вопроса: {status}")
+        return self.conn.execute(
+            "UPDATE course_questions SET status = ?, updated_at = ? WHERE id = ?",
+            (status, _now(), question_id)).rowcount > 0
+
+    def course_question(self, question_id: str) -> CourseQuestionInfo | None:
+        r = self.conn.execute(
+            "SELECT * FROM course_questions WHERE id = ?", (question_id,)).fetchone()
+        return self._course_info(r) if r else None
+
+    def course_questions(self) -> list[CourseQuestionInfo]:
+        rows = self.conn.execute("SELECT * FROM course_questions ORDER BY created_at, id")
+        return [self._course_info(r) for r in rows]
+
+    def published_questions(self) -> dict[str, Question]:
+        """Опубликованные вопросы преподавателя — их видят студенты в вебе и в боте."""
+        rows = self.conn.execute(
+            "SELECT data FROM course_questions WHERE status = 'published' "
+            "ORDER BY created_at, id")
+        return {(q := Question.model_validate_json(r["data"])).id: q for r in rows}
+
+    def student_attempts(self, question_id: str) -> int:
+        """Попытки студентов по вопросу (попытки преподавателя не считаются)."""
+        return self.conn.execute(
+            "SELECT COUNT(*) FROM attempts a JOIN users u ON u.user_key = a.user_key "
+            "WHERE a.question_id = ? AND u.role = 'student'", (question_id,)).fetchone()[0]
+
+    def delete_course_question(self, question_id: str) -> bool:
+        """Удалить вопрос вместе с попытками преподавателя. Вопрос, на который уже
+        отвечали студенты, удалять нельзя — это проверяет вызывающий (student_attempts)."""
+        with self._transaction():
+            ids = [r[0] for r in self.conn.execute(
+                "SELECT id FROM attempts WHERE question_id = ?", (question_id,))]
+            for table, column in (("teacher_reviews", "attempt_id"),
+                                  ("evaluations", "attempt_id"), ("attempts", "id")):
+                self.conn.executemany(f"DELETE FROM {table} WHERE {column} = ?",
+                                      [(i,) for i in ids])
+            return self.conn.execute(
+                "DELETE FROM course_questions WHERE id = ?", (question_id,)).rowcount > 0
+
+    @staticmethod
+    def _course_info(r: sqlite3.Row) -> CourseQuestionInfo:
+        return CourseQuestionInfo(Question.model_validate_json(r["data"]), r["status"],
+                                  r["source"], r["created_at"], r["updated_at"])
 
     @staticmethod
     def _practice_info(r: sqlite3.Row) -> PracticeSetInfo:

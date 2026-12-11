@@ -318,3 +318,20 @@ def test_bad_lecture_and_student_document(env, monkeypatch) -> None:
 
 async def _async(value):
     return value
+
+
+def test_published_web_question_appears_in_bot(env) -> None:
+    """D5-11: вопрос, опубликованный преподавателем в вебе, бот видит без перезапуска."""
+    run, db = env
+    web_q = QUESTION.model_copy(update={"id": "qweb01", "title": "Вопрос из веба"})
+    db.add_course_question(web_q, "manual", None)  # черновик — студенту не виден
+
+    def buttons() -> list[str]:
+        menu = sent(run(msg(1, STUDENT, "/start")))[-1]
+        return [b.callback_data for row in menu.reply_markup.inline_keyboard for b in row]
+
+    assert "q:qweb01" not in buttons()
+    db.set_course_question_status("qweb01", "published")
+    assert "q:qweb01" in buttons()
+    card = sent(run(cb(2, TEACHER, "t:q:qweb01")))[-1].text
+    assert "Понятия:" in card  # и преподаватель в боте видит рубрику

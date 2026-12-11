@@ -18,6 +18,14 @@ log = logging.getLogger(__name__)
 def build_dispatcher(questions: dict[str, Question], db: Storage) -> Dispatcher:
     # questions и db попадают в обработчики аргументами («storage» в aiogram занято FSM)
     dp = Dispatcher(questions=questions, db=db)
+
+    @dp.update.outer_middleware()
+    async def course_questions(handler, event, data):
+        """Вопросы из YAML и опубликованные преподавателем в вебе (D5-11) — свежие на
+        каждое обновление: веб и бот — разные процессы, а база общая."""
+        data["questions"] = {**questions, **db.published_questions()}
+        return await handler(event, data)
+
     dp.include_router(teacher.router)  # раньше студенческого: пропускает только преподавателей
     dp.include_router(student.router)
     return dp

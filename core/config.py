@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     api_token: SecretStr | None = None
     api_host: str = "127.0.0.1"  # 0.0.0.0 — слушать снаружи (тогда задай API_TOKEN)
     api_port: int = 8000
+    # Веб (D5-11): код приглашения для регистрации преподавателя; без него — только студенты
+    teacher_code: SecretStr | None = None
 
     bot_token: SecretStr | None = None
     # В .env: TEACHER_IDS=123456,@username — числовые ID и/или ники через запятую

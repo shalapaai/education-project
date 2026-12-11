@@ -12,23 +12,19 @@
 Правила цикла одни (core.formative): до MAX_ATTEMPTS попыток на вопрос, со второй —
 «было → стало», наводящий вопрос и что перечитать; эталон — когда цикл закончен.
 
-Студент анонимный: случайный идентификатор сессии в cookie (HttpOnly, SameSite=Lax);
-в базе — только HMAC от него (Storage.web_user_key). Другой браузер — другой студент.
-Студенту не отдаём то, что бот показывает только преподавателю: заметку модели,
+Пользователь входит по логину и паролю (api/auth.py, D5-11); попытки подписаны его
+псевдонимом user_key. Преподаватель тоже может пройти вопрос — его попытки не попадают
+в статистику и очередь проверки. Студенту не отдаём то, что бот показывает только преподавателю: заметку модели,
 причины флага, уверенность, полноту по эмбеддингам.
 """
 import asyncio
 import logging
-import re
-import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import (
     APIRouter,
-    Cookie,
-    Depends,
     FastAPI,
     File,
     Form,
@@ -40,6 +36,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from api.auth import AccountDep, UserDep
 from api.runtime import Runtime, RuntimeDep
 from core.config import get_settings
 from core.formative import MAX_ATTEMPTS, criteria_deltas, is_final
@@ -49,14 +46,11 @@ from core.models import BloomLevel, Evaluation, Question, Verdict
 from core.open_sources import OpenSourceError, wikipedia
 from core.scoring import scored_criteria
 from core.visual import concept_graph_png, radar_png
-from storage import AttemptReview, PracticeSetInfo, Storage
+from storage import Account, AttemptReview, PracticeSetInfo, Storage
 
 log = logging.getLogger(__name__)
 
 STATIC = Path(__file__).parent / "static"
-COOKIE = "fa_session"
-COOKIE_MAX_AGE = 180 * 24 * 3600  # полгода — на весь курс
-SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{32,64}$")
 MAX_ANSWER_CHARS = 20_000
 MAX_SETS_PER_DAY = 20  # наборов самопроверки на студента в день — защита баланса DeepSeek
 MAX_TOPIC_CHARS = 120
@@ -172,42 +166,11 @@ class PracticeSetView(PracticeSetCard):
     items: list[QuestionCard]
 
 
-# --------------------------------------------------------------------------- сессия
+# --------------------------------------------------------------------------- база
 
 
 def _db(rt: Runtime) -> Storage:
-    if rt.db is None:
-        raise HTTPException(503, "База недоступна — веб-интерфейс не может сохранять попытки")
-    return rt.db
-
-
-def student(
-    rt: RuntimeDep,
-    response: Response,
-    fa_session: Annotated[str | None, Cookie()] = None,
-) -> str:
-    """user_key студента; новому браузеру — новая сессия в cookie."""
-    db = _db(rt)
-    if fa_session is None or not SESSION_RE.match(fa_session):
-        fa_session = secrets.token_urlsafe(24)
-        response.set_cookie(COOKIE, fa_session, max_age=COOKIE_MAX_AGE, httponly=True,
-                            samesite="lax", path="/")
-    return db.ensure_web_user(fa_session)
-
-
-StudentDep = Annotated[str, Depends(student)]
-
-
-def existing_student(
-    rt: RuntimeDep, fa_session: Annotated[str | None, Cookie()] = None
-) -> str:
-    """Для картинок: только уже существующая сессия, новую не заводим."""
-    if fa_session is None or not SESSION_RE.match(fa_session):
-        raise HTTPException(404, "Нет сессии")
-    return _db(rt).web_user_key(fa_session)
-
-
-ExistingStudentDep = Annotated[str, Depends(existing_student)]
+    return rt.storage()
 
 
 # --------------------------------------------------------------------------- где лежат попытки
@@ -220,6 +183,7 @@ class CourseStore:
     db: Storage
     key: str
     q: Question
+    teacher: bool = False  # попытки преподавателя — не на проверку
     course_lectures: bool = field(default=True, init=False)  # RAG по лекциям преподавателя
     source: str = field(default="", init=False)
 
@@ -237,7 +201,8 @@ class CourseStore:
         return self.db.cycle_reviews(self.key, self.q.id, cycle)
 
     def save(self, cycle: int, e: Evaluation) -> None:
-        self.db.save_attempt(self.key, self.q.id, cycle, e, get_settings().deepseek_model)
+        self.db.save_attempt(self.key, self.q.id, cycle, e, get_settings().deepseek_model,
+                             allow_review=not self.teacher)
 
 
 @dataclass
@@ -386,35 +351,36 @@ ANSWER_RESPONSES = {409: {"description": "Попытка уже идёт или 
 # --------------------------------------------------------------------------- вопросы курса
 
 
-def _course(rt: Runtime, key: str, question_id: str) -> CourseStore:
-    return CourseStore(_db(rt), key, rt.question(question_id))
+def _course(rt: Runtime, who: Account, question_id: str, q: Question | None = None) -> CourseStore:
+    return CourseStore(_db(rt), who.user_key, q or rt.question(question_id),
+                       teacher=who.role == "teacher")
 
 
 @router.get("/questions", response_model=list[QuestionCard])
-async def questions(rt: RuntimeDep, key: StudentDep) -> list[QuestionCard]:
-    return [_card(_course(rt, key, q.id), q.id) for q in rt.questions.values()]
+async def questions(rt: RuntimeDep, who: AccountDep) -> list[QuestionCard]:
+    return [_card(_course(rt, who, q.id, q), q.id) for q in rt.questions.values()]
 
 
 @router.get("/questions/{question_id}", response_model=CycleState)
-async def question_state(question_id: str, rt: RuntimeDep, key: StudentDep) -> CycleState:
-    return _state(_course(rt, key, question_id), question_id)
+async def question_state(question_id: str, rt: RuntimeDep, who: AccountDep) -> CycleState:
+    return _state(_course(rt, who, question_id), question_id)
 
 
 @router.post("/questions/{question_id}/answer", response_model=CycleState,
              responses=ANSWER_RESPONSES)
 async def answer(
-    question_id: str, body: AnswerRequest, rt: RuntimeDep, key: StudentDep
+    question_id: str, body: AnswerRequest, rt: RuntimeDep, who: AccountDep
 ) -> CycleState:
-    return await _answer(rt, key, _course(rt, key, question_id), question_id, body)
+    return await _answer(rt, who.user_key, _course(rt, who, question_id), question_id, body)
 
 
 @router.get("/questions/{question_id}/cycles/{cycle}/attempts/{n}/{kind}.png",
             response_class=Response, responses=IMAGE_RESPONSES)
 async def attempt_image(
-    question_id: str, cycle: int, n: int, kind: str, rt: RuntimeDep, key: ExistingStudentDep,
+    question_id: str, cycle: int, n: int, kind: str, rt: RuntimeDep, who: AccountDep,
 ) -> Response:
     """Радар критериев («было → стало» со второй попытки) или карта понятий."""
-    return await _image(_course(rt, key, question_id), cycle, n, kind)
+    return await _image(_course(rt, who, question_id), cycle, n, kind)
 
 
 # --------------------------------------------------------------------------- самопроверка
@@ -448,7 +414,7 @@ def _set_card(rt: Runtime, info: PracticeSetInfo, items: list[Question],
 
 
 @router.get("/practice", response_model=list[PracticeSetCard])
-async def practice_sets(rt: RuntimeDep, key: StudentDep) -> list[PracticeSetCard]:
+async def practice_sets(rt: RuntimeDep, key: UserDep) -> list[PracticeSetCard]:
     db = _db(rt)
     return [_set_card(rt, *db.practice_set(key, info.set_id)) for info in db.practice_sets(key)]
 
@@ -461,7 +427,7 @@ async def practice_sets(rt: RuntimeDep, key: StudentDep) -> list[PracticeSetCard
                         502: {"description": "Модель не составила вопросы"}})
 async def create_practice(
     rt: RuntimeDep,
-    key: StudentDep,
+    key: UserDep,
     topic: Annotated[str, Form(max_length=MAX_TOPIC_CHARS)] = "",
     count: Annotated[int, Form(ge=MIN_QUESTIONS, le=MAX_QUESTIONS)] = 5,
     file: Annotated[UploadFile | None, File()] = None,
@@ -469,9 +435,7 @@ async def create_practice(
     """Набор вопросов для самопроверки: по лекции студента или по открытым источникам."""
     db = _db(rt)
     topic = " ".join(topic.split())
-    data = await file.read(MAX_FILE_BYTES + 1) if file is not None and file.filename else None
-    if data is not None and len(data) > MAX_FILE_BYTES:
-        raise HTTPException(413, "Файл больше 10 МБ — разделите лекцию на части")
+    data = await read_upload(file)
     if data is None and len(topic) < 2:
         raise HTTPException(422, "Укажите тему или приложите файл лекции")
     if db.practice_sets_today(key) >= MAX_SETS_PER_DAY:
@@ -480,57 +444,85 @@ async def create_practice(
         raise HTTPException(409, "Ещё составляю предыдущий набор — подождите немного")
     rt.busy.add(key)
     try:
-        links: list[str] = []
-        if data is not None:
-            try:
-                material = await asyncio.to_thread(extract_text, file.filename, data)
-            except LectureError as err:
-                raise HTTPException(422, str(err)) from err
-            kind: SourceKind = "lecture"
-            topic = topic or Path(file.filename).stem.replace("_", " ")[:MAX_TOPIC_CHARS]
-            title = f"Лекция «{file.filename}»"
-        else:
-            try:
-                found = await wikipedia(topic)
-                kind, title, material, links = "wiki", found.title, found.text, found.links
-            except OpenSourceError as err:  # нет сети или статей — общие знания модели
-                log.info("Самопроверка «%s»: открытый источник не найден (%s)", topic, err)
-                kind, material = "model", None
-                title = "Общие знания модели: открытые источники не найдены"
-        async with rt.semaphore:
-            try:
-                items = await generate_questions(topic, material, count, client=rt.client)
-            except GenerationError as err:
-                log.warning("Самопроверка «%s»: вопросы не составлены: %s", topic, err)
-                raise HTTPException(502, "Не получилось составить вопросы — попробуйте ещё "
-                                         "раз через минуту") from err
-        set_id = db.create_practice_set(key, topic, kind, title, links, items)
+        found = await find_material(topic, file.filename if data is not None else None, data)
+        items = await generate(rt, found, count)
+        set_id = db.create_practice_set(key, found.topic, found.kind, found.title, found.links,
+                                        items)
     finally:
         rt.busy.discard(key)
     return _set_card(rt, *db.practice_set(key, set_id), with_items=True)
 
 
+@dataclass
+class Material:
+    """Откуда составлять вопросы: лекция, открытые источники или знания модели."""
+
+    topic: str
+    kind: SourceKind
+    title: str
+    text: str | None  # None — материала нет, модель опирается на общие знания
+    links: list[str]
+
+
+async def read_upload(file: UploadFile | None) -> bytes | None:
+    """Файл лекции из формы; None — файл не приложен."""
+    if file is None or not file.filename:
+        return None
+    data = await file.read(MAX_FILE_BYTES + 1)
+    if len(data) > MAX_FILE_BYTES:
+        raise HTTPException(413, "Файл больше 10 МБ — разделите лекцию на части")
+    return data
+
+
+async def find_material(topic: str, filename: str | None, data: bytes | None) -> Material:
+    """Лекция из файла; без файла — Википедия, а если она недоступна — знания модели."""
+    if data is not None and filename:
+        try:
+            text = await asyncio.to_thread(extract_text, filename, data)
+        except LectureError as err:
+            raise HTTPException(422, str(err)) from err
+        topic = topic or Path(filename).stem.replace("_", " ")[:MAX_TOPIC_CHARS]
+        return Material(topic, "lecture", f"Лекция «{filename}»", text, [])
+    try:
+        found = await wikipedia(topic)
+        return Material(topic, "wiki", found.title, found.text, found.links)
+    except OpenSourceError as err:  # нет сети или статей — общие знания модели
+        log.info("Тема «%s»: открытый источник не найден (%s)", topic, err)
+        return Material(topic, "model", "Общие знания модели: открытые источники не найдены",
+                        None, [])
+
+
+async def generate(rt: Runtime, m: Material, count: int) -> list[Question]:
+    async with rt.semaphore:
+        try:
+            return await generate_questions(m.topic, m.text, count, client=rt.client)
+        except GenerationError as err:
+            log.warning("Тема «%s»: вопросы не составлены: %s", m.topic, err)
+            raise HTTPException(502, "Не получилось составить вопросы — попробуйте ещё "
+                                     "раз через минуту") from err
+
+
 @router.get("/practice/{set_id}", response_model=PracticeSetView)
-async def practice_set(set_id: int, rt: RuntimeDep, key: StudentDep) -> PracticeSetView:
+async def practice_set(set_id: int, rt: RuntimeDep, key: UserDep) -> PracticeSetView:
     return _set_card(rt, *_practice(rt, key, set_id), with_items=True)
 
 
 @router.delete("/practice/{set_id}", status_code=204, response_class=Response)
-async def delete_practice(set_id: int, rt: RuntimeDep, key: StudentDep) -> Response:
+async def delete_practice(set_id: int, rt: RuntimeDep, key: UserDep) -> Response:
     if not _db(rt).delete_practice_set(key, set_id):
         raise HTTPException(404, "Набор вопросов не найден")
     return Response(status_code=204)
 
 
 @router.get("/practice/{set_id}/questions/{idx}", response_model=CycleState)
-async def practice_state(set_id: int, idx: int, rt: RuntimeDep, key: StudentDep) -> CycleState:
+async def practice_state(set_id: int, idx: int, rt: RuntimeDep, key: UserDep) -> CycleState:
     return _state(_practice_store(rt, key, set_id, idx), str(idx))
 
 
 @router.post("/practice/{set_id}/questions/{idx}/answer", response_model=CycleState,
              responses=ANSWER_RESPONSES)
 async def practice_answer(
-    set_id: int, idx: int, body: AnswerRequest, rt: RuntimeDep, key: StudentDep
+    set_id: int, idx: int, body: AnswerRequest, rt: RuntimeDep, key: UserDep
 ) -> CycleState:
     return await _answer(rt, key, _practice_store(rt, key, set_id, idx), str(idx), body)
 
@@ -539,7 +531,7 @@ async def practice_answer(
             response_class=Response, responses=IMAGE_RESPONSES)
 async def practice_image(
     set_id: int, idx: int, cycle: int, n: int, kind: str, rt: RuntimeDep,
-    key: ExistingStudentDep,
+    key: UserDep,
 ) -> Response:
     return await _image(_practice_store(rt, key, set_id, idx), cycle, n, kind)
 

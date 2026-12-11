@@ -21,16 +21,33 @@ MAX_CONCURRENT = 4  # одновременных запросов к LLM — з�
 class Runtime:
     """Всё, что нужно обработчикам: лежит в app.state.rt."""
 
-    questions: dict[str, Question]
+    base_questions: dict[str, Question]  # из data/questions/*.yaml
     db: Storage | None
     client: AsyncOpenAI | None
     token: str
+    teacher_code: str = ""  # код приглашения преподавателя (D5-11); пусто — регистрации нет
     embeddings: bool = False
     semaphore: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(MAX_CONCURRENT))
-    busy: set[str] = field(default_factory=set)  # студенты веба, чей ответ сейчас оценивается
+    busy: set[str] = field(default_factory=set)  # пользователи веба, чей запрос сейчас идёт
+    failed_logins: dict[str, list[float]] = field(default_factory=dict)  # логин → время ошибок
+
+    @property
+    def questions(self) -> dict[str, Question]:
+        """Вопросы курса для студентов: из YAML и опубликованные преподавателем в вебе."""
+        if self.db is None:
+            return self.base_questions
+        return {**self.base_questions, **self.db.published_questions()}
+
+    def storage(self) -> Storage:
+        """База для веба: без неё нельзя ни войти, ни сохранить попытку."""
+        if self.db is None:
+            raise HTTPException(503, "База недоступна — веб-интерфейс не может сохранять попытки")
+        return self.db
 
     def question(self, question_id: str) -> Question:
-        q = self.questions.get(question_id)
+        q = self.base_questions.get(question_id)
+        if q is None and self.db is not None:
+            q = self.db.published_questions().get(question_id)
         if q is None:
             raise HTTPException(404, f"Вопрос {question_id!r} не найден")
         return q
